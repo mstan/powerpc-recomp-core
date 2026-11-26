@@ -1238,6 +1238,16 @@ void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
         emit_cpu_label(cpu),
         emit_cpu_macro(cpu),
         emit_cpu_label(cpu));
+    /* Espresso consumers own their address space. The legacy inline MEM1
+     * helpers above are retained for Gekko/Broadway output, but must never
+     * bypass the consumer bus for Wii U addresses (including low memory and
+     * addresses that happen to resemble GameCube aliases). */
+    if (cpu == DOLRECOMP_CPU_ESPRESSO) {
+        for (unsigned bits = 8; bits <= 64; bits *= 2) {
+            fprintf(out, "#define dolrecomp_mem_read%u_fast(ctx, ram, ea, cia) mem_read%u((ctx), (ea), (cia))\n", bits, bits);
+            fprintf(out, "#define dolrecomp_mem_write%u_fast(ctx, ram, ea, value, cia) mem_write%u((ctx), (ea), (value), (cia))\n", bits, bits);
+        }
+    }
 }
 
 void emit_header(FILE* out) {
