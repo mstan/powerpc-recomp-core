@@ -19,7 +19,7 @@ int emit_load_relocation_words(const char* path) {
     if (!input) { perror(path); return 0; }
     u32 address; unsigned kind;
     while (fscanf(input, "%x %u", &address, &kind) == 2) {
-        if ((address & 3u) || (kind != 4 && kind != 6 && kind != 10) ||
+        if ((address & 3u) || (kind != 4 && kind != 5 && kind != 6 && kind != 10) ||
             (s_relocation_count && address <= s_relocations[s_relocation_count - 1].address)) {
             fprintf(stderr, "error: invalid/unsorted instruction relocation table\n");
             fclose(input); return 0;
@@ -777,7 +777,9 @@ static const char* emit_cpu_label(DolRecompCPU cpu) {
 
 void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
     if (s_relocatable)
-        fprintf(out, "#include \"cpu/rel_module.h\"\n#define DR_PC(pc) ((u32)((pc) + dr_bias))\n");
+        fprintf(out, "#include \"cpu/rel_module.h\"\n"
+                     "#ifndef DR_NATIVE_PC_BIAS\n#define DR_NATIVE_PC_BIAS(ctx) ((ctx)->native_pc_bias)\n#endif\n"
+                     "#define DR_PC(pc) ((u32)((pc) + dr_bias))\n");
     fprintf(out,
         "// DolRecomp output\n"
         "// cpu: %s\n"
@@ -1391,7 +1393,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     }
 
     unsigned reloc = s_relocatable ? relocation_kind(inst->address) : 0;
-    s_live_immediate = reloc == 4 || reloc == 6;
+    s_live_immediate = reloc == 4 || reloc == 5 || reloc == 6;
     if (reloc == 10) {
         if (inst->op != PPC_OP_B) {
             fprintf(stderr, "error: REL24 relocation is not an unconditional branch\n");
@@ -1400,6 +1402,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         /* The instruction's branch opcode/AA/LK bits are validated at binding.
          * Only its linked displacement is read, never decoded/interpreted. */
         fprintf(out, "    { u32 dr_word = gcn_rel_instruction_word(ctx, %s);\n", emit_pc_literal(inst->address));
+        fprintf(out, "      if (ctx->exception) { DR_RET(); }\n");
         fprintf(out, "      s32 dr_delta = (s32)((dr_word & 0x03FFFFFCu) << 6) >> 6;\n");
         if (inst->lk) fprintf(out, "      ctx->lr = %s;\n", emit_pc_literal(inst->address + 4u));
         if (inst->aa) fprintf(out, "      ctx->pc = (u32)dr_delta;\n");
@@ -1409,14 +1412,15 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     }
     if (s_live_immediate) {
         unsigned opcode = inst->raw >> 26;
-        if (!((reloc == 6 && opcode == 15) ||
-              (reloc == 4 && (opcode == 13 || opcode == 14 || (opcode >= 32 && opcode <= 55))))) {
+        if (!(((reloc == 5 || reloc == 6) && opcode == 15) ||
+              (reloc == 4 && (opcode == 12 || opcode == 13 || opcode == 14 || opcode == 24 || (opcode >= 32 && opcode <= 55))))) {
             fprintf(stderr, "error: unsupported relocated immediate opcode %u\n", opcode);
             exit(1);
         }
         /* Scope this per label so arbitrary interior entries cannot skip a
          * local initializer used by a different instruction. */
         fprintf(out, "    { s32 dr_linked_imm = (s16)gcn_rel_instruction_word(ctx, %s);\n", emit_pc_literal(inst->address));
+        fprintf(out, "      if (ctx->exception) { DR_RET(); }\n");
     }
 
     if (inst->embedded_data && !reloc) {
@@ -1524,8 +1528,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         break;
 
     case PPC_OP_ORI:
-        if (inst->rS == 0 && inst->rA == 0 && inst->uimm == 0) {
+        if (!s_live_immediate && inst->rS == 0 && inst->rA == 0 && inst->uimm == 0) {
             fprintf(out, "    // nop\n");
+        } else if (s_live_immediate) {
+            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | (u32)(u16)dr_linked_imm;\n",
+                    inst->rA, inst->rS);
         } else {
             fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] | 0x%04Xu;\n",
                     inst->rA, inst->rS, inst->uimm);
@@ -3202,7 +3209,7 @@ void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
     fprintf(out, "void func_%08X%s(CPUState* ctx) {\n", func_addr,
             dolrecomp_symbol_suffix());
     if (s_relocatable)
-        fprintf(out, "    const u32 dr_bias = ctx->native_pc_bias;\n");
+        fprintf(out, "    const u32 dr_bias = DR_NATIVE_PC_BIAS(ctx);\n");
     /* In-chunk bl/blr fast-path shadow call stack (see emit_direct_branch's
      * lk-branch handling and emit_dynamic_branch's is_blr_class handling).
      * When needed, declared before the switch, so `dr_ret_sp = 0` runs on
