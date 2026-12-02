@@ -1,5 +1,14 @@
 # powerpc-recomp-core
 
+The shared interpreter instruction bodies are in
+`include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers
+use these after a compiled-code miss and count the work they actually execute.
+`dr_interpreter` exposes the include paths. Consumers supply their live CPU
+type, observed memory operations, cache/exception adapters and cycle-charge
+operation before including the implementation. CPU layouts are not cast or
+copied between runtimes. The existing decoder and architectural helpers remain
+the instruction contract; an illegal encoding takes the guest exception.
+
 Current licensing and the grant for existing owner contributions are documented in [LICENSE-SCOPE.md](LICENSE-SCOPE.md).
 
 Shared PowerPC static-recompiler source package for GameCube/Wii low-level

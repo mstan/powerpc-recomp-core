@@ -49,6 +49,9 @@ if(NOT WIN32)
 endif()
 
 set(DOLRECOMP_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_library(dr_interpreter INTERFACE)
+target_include_directories(dr_interpreter INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include" "${DOLRECOMP_SRC}")
 
 # Optional generated-to-generated chaining. This library contains no CPUState
 # layout or feature define; an unbound/off consumer retains normal dispatch.
