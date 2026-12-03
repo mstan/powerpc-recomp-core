@@ -51,6 +51,15 @@
 #ifndef DR_INTERPRETER_FP_UNAVAILABLE
 #define DR_INTERPRETER_FP_UNAVAILABLE(cpu,cia) ppc_fp_unavailable(cpu,cia)
 #endif
+static u16 dr_interpreter_bswap16(u16 value) {
+    return (u16)((value << 8) | (value >> 8));
+}
+
+static u32 dr_interpreter_bswap32(u32 value) {
+    return (value << 24) | ((value << 8) & 0x00ff0000u) |
+           ((value >> 8) & 0x0000ff00u) | (value >> 24);
+}
+
 static u32 mask32(u8 mb, u8 me) {
     u32 mask = 0;
     u8 bit = mb;
@@ -396,13 +405,13 @@ static int execute_integer(CPUState* cpu, const PPCInst* in) {
     case PPC_OP_STHX: store_integer(cpu, in, 16, 1, 0); break;
     case PPC_OP_STHUX: store_integer(cpu, in, 16, 1, 1); break;
     case PPC_OP_LWBRX:
-        cpu->gpr[in->rD] = __builtin_bswap32(DR_INTERPRETER_READ32(cpu, xform_ea(cpu, in, 0), in->address)); break;
+        cpu->gpr[in->rD] = dr_interpreter_bswap32(DR_INTERPRETER_READ32(cpu, xform_ea(cpu, in, 0), in->address)); break;
     case PPC_OP_LHBRX:
-        cpu->gpr[in->rD] = __builtin_bswap16(DR_INTERPRETER_READ16(cpu, xform_ea(cpu, in, 0), in->address)); break;
+        cpu->gpr[in->rD] = dr_interpreter_bswap16(DR_INTERPRETER_READ16(cpu, xform_ea(cpu, in, 0), in->address)); break;
     case PPC_OP_STWBRX:
-        DR_INTERPRETER_WRITE32(cpu, xform_ea(cpu, in, 0), __builtin_bswap32(cpu->gpr[in->rS]), in->address); break;
+        DR_INTERPRETER_WRITE32(cpu, xform_ea(cpu, in, 0), dr_interpreter_bswap32(cpu->gpr[in->rS]), in->address); break;
     case PPC_OP_STHBRX:
-        DR_INTERPRETER_WRITE16(cpu, xform_ea(cpu, in, 0), __builtin_bswap16((u16)cpu->gpr[in->rS]), in->address); break;
+        DR_INTERPRETER_WRITE16(cpu, xform_ea(cpu, in, 0), dr_interpreter_bswap16((u16)cpu->gpr[in->rS]), in->address); break;
 
     case PPC_OP_LMW:
         ea = dform_ea(cpu, in, 0);

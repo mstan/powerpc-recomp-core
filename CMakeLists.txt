@@ -255,6 +255,12 @@ if(NOT WIN32)
     target_link_libraries(test_native_function_execute PRIVATE m)
 endif()
 add_test(NAME native_function_execute COMMAND test_native_function_execute)
+
+# Compile the consumer-supplied interpreter interface with the existing CPU
+# helpers, and exercise normal retirement, observed memory and guest traps.
+add_executable(test_interpreter_include tests/test_interpreter_include.c)
+target_link_libraries(test_interpreter_include PRIVATE dr_interpreter dr_cpu dr_backend)
+add_test(NAME interpreter_include COMMAND test_interpreter_include)
 # Same generated instructions and expected architectural results, with the
 # optional FP guard scope and cycle-observation boundary both enabled.
 add_executable(test_c_execute_fp_scope tests/test_c_execute.c ${DOLRECOMP_C_TEST_SOURCE})

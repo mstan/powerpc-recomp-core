@@ -7,6 +7,15 @@ transfers to the consumer callback; the consumer counts the miss and owns its
 continuation policy. DOL and REL sources must be regenerated together for this
 ABI. The callback does not compile code at runtime.
 
+The host owns thread snapshots. Before native entry, seed r14-r31 in
+`nonvolatile_gpr[register - 14]` and both lanes of f14-f31 in
+`nonvolatile_fpr[register - 14]`. Before every thread resume or context switch,
+restore the resumed thread's banks there, then set `resume` to its continuation.
+The continuation token does not save registers. `thread_save` receives all 32
+GPR locals; the nonvolatile FPR bank is published before that callback. Services
+that run another guest thread on a fiber must preserve and restore these banks
+per thread before returning to the suspended native body.
+
 The shared interpreter instruction bodies are in
 `include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers
 use these after a compiled-code miss and count the work they actually execute.

@@ -76,7 +76,9 @@ struct DrNativeCpu {
     bool direct_stores;
     void (*service)(DrNativeCpu*, u32 pc);
     void (*observe_entry)(DrNativeCpu*, u32 pc);
-    /* A pending resume identifies one live continuation on the active fiber. */
+    /* A pending resume identifies one live continuation on the active fiber.
+     * The token contains no register snapshot: the host must restore the
+     * resumed thread's nonvolatile_* banks before setting resume. */
     void* resume;
     void (*resume_landed)(DrNativeCpu*);
     void (*thread_save)(DrNativeCpu*,u32 context,u32 resume_pc,void* continuation,const u32* gpr);
@@ -88,6 +90,9 @@ struct DrNativeCpu {
     void* host;
     /* Complete architectural state at published boundaries. Callee registers
      * remain local within a body, and are published before a call or service.
+     * The host seeds these before native entry and restores them per thread
+     * across every resume/context switch, including fiber-based services.
+     * thread_save receives all GPR locals; this FPR bank is already published.
      * Appended storage preserves the volatile register layout above. */
     u32 nonvolatile_gpr[18];
     DrNativeFloat nonvolatile_fpr[18];

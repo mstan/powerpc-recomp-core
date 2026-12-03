@@ -185,16 +185,21 @@ static bool native_register_merge(void) {
 typedef struct {
     void* continuation;
     unsigned saves,resumes;
+    u32 nonvolatile_gpr[18];
+    DrNativeFloat nonvolatile_fpr[18];
 } ResumeProbe;
 
 static void save_probe(DrNativeCpu* cpu,u32 context,u32 pc,void* continuation,const u32* registers) {
     ResumeProbe* probe=cpu->host;
-    if(context!=(u32)-5 || pc!=0x80004108u || !continuation || registers[14]!=0x1234u) {
+    if(context!=(u32)-5 || pc!=0x8000410cu || !continuation || registers[14]!=0x1234u ||
+       cpu->nonvolatile_fpr[0].lane[0]!=1.25 || cpu->nonvolatile_fpr[0].lane[1]!=-2.5) {
         fprintf(stderr,"bad scheduler save: context=%08x pc=%08x r14=%08x\n",context,pc,registers[14]);
         abort();
     }
     ++probe->saves;
     probe->continuation=continuation;
+    memcpy(probe->nonvolatile_gpr,registers+14,sizeof(probe->nonvolatile_gpr));
+    memcpy(probe->nonvolatile_fpr,cpu->nonvolatile_fpr,sizeof(probe->nonvolatile_fpr));
 }
 
 static u32 resume_probe(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
@@ -203,6 +208,12 @@ static u32 resume_probe(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector
         fprintf(stderr,"bad scheduler resume: pc=%08x op=%u saved=%d\n",pc,(unsigned)op,probe->continuation!=NULL);
         abort();
     }
+    if(cpu->nonvolatile_gpr[0]!=0x6789u ||
+       cpu->nonvolatile_fpr[0].lane[0]!=9.5 || cpu->nonvolatile_fpr[0].lane[1]!=17.75)
+        abort();
+    /* ABI 3 reloads the host-owned bank, rather than old C-local snapshots. */
+    memcpy(cpu->nonvolatile_gpr,probe->nonvolatile_gpr,sizeof(probe->nonvolatile_gpr));
+    memcpy(cpu->nonvolatile_fpr,probe->nonvolatile_fpr,sizeof(probe->nonvolatile_fpr));
     cpu->resume=probe->continuation;
     probe->continuation=NULL;
     return 0;
@@ -219,8 +230,11 @@ static bool native_scheduler_resume(void) {
     DrNativeCpu cpu={.deadline=UINT64_MAX,.thread_save=save_probe,.system=resume_probe,
                      .resume_landed=resume_landed_probe,.host=&probe};
     cpu.gpr[3]=(u32)-5;
+    cpu.fpr[1]=(DrNativeFloat){{1.25,-2.5}};
+    cpu.fpr[2]=(DrNativeFloat){{9.5,17.75}};
     dr_native_80004100(&cpu,NULL);
-    return cpu.gpr[3]==0x1234 && cpu.gpr[7]==0 && !cpu.resume &&
+    return cpu.gpr[3]==0x1234 && cpu.gpr[7]==0 &&
+        cpu.fpr[3].lane[0]==1.25 && cpu.fpr[3].lane[1]==-2.5 && !cpu.resume &&
         !probe.continuation && probe.saves==1 && probe.resumes==1;
 }
 
