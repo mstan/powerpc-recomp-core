@@ -30,7 +30,8 @@ typedef struct {
 } DrNativeEmission;
 
 /* Emit one host function. The caller writes the ABI include and supplies
- * decoded instructions for this symbol. Unsupported execution is terminal.
+ * decoded instructions for this symbol. Missing execution publishes complete
+ * state and invokes the host's interpreter continuation callback.
  * checked_memory is selected for MMIO-capable code and portable builds. */
 bool dr_emit_native_function(FILE* output, const DrNativeSymbols* symbols,
                              const DrNativeSymbol* function, const PPCInst* instructions,

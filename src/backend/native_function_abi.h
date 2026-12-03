@@ -13,7 +13,7 @@
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 2u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 3u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -46,9 +46,14 @@ typedef enum {
     DR_NATIVE_WAIT_TB_LOW,
 } DrNativeSystemOp;
 
-/* Native calls exchange the guest ABI's volatile integer arguments and
- * results and its stack pointer. Callee-preserved registers stay in C locals.
- * System entry points requiring additional state use dedicated host bindings. */
+typedef enum {
+    DR_NATIVE_MISS_INSTRUCTION,
+    DR_NATIVE_MISS_TARGET,
+    DR_NATIVE_MISS_CODE,
+} DrNativeMiss;
+
+/* Native bodies keep working registers in C locals and publish complete
+ * architectural state before calls, services and interpreter continuations. */
 struct DrNativeCpu {
     u32 gpr[14], cr, lr, ctr, xer;
     DrNativeFloat fpr[14];
@@ -81,12 +86,23 @@ struct DrNativeCpu {
     u32 (*system)(DrNativeCpu*, u32 pc, DrNativeSystemOp, u32 selector, u32 value);
     void (*unsupported)(DrNativeCpu*, u32 pc, u32 detail);
     void* host;
+    /* Complete architectural state at published boundaries. Callee registers
+     * remain local within a body, and are published before a call or service.
+     * Appended storage preserves the volatile register layout above. */
+    u32 nonvolatile_gpr[18];
+    DrNativeFloat nonvolatile_fpr[18];
+    void (*fallback)(DrNativeCpu*,u32 site,u32 target,DrNativeMiss);
 };
 
 static inline _Noreturn void dr_native_fault(DrNativeCpu* cpu, u32 pc, u32 detail) {
     if (cpu->unsupported)
         cpu->unsupported(cpu, pc, detail);
     abort();
+}
+
+static inline _Noreturn void dr_native_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    if(cpu->fallback)cpu->fallback(cpu,site,target,reason);
+    dr_native_fault(cpu,site,target);
 }
 
 static inline DrNativeFunction dr_native_linked(DrNativeCpu* cpu, u32 pc, u32 target) {
@@ -96,7 +112,7 @@ static inline DrNativeFunction dr_native_linked(DrNativeCpu* cpu, u32 pc, u32 ta
         if (entry)
             return entry;
     }
-    dr_native_fault(cpu, pc, target);
+    dr_native_miss(cpu, pc, target,DR_NATIVE_MISS_TARGET);
 }
 
 static inline bool dr_native_cond(u32 cr, u32* ctr, unsigned bo, unsigned bi) {

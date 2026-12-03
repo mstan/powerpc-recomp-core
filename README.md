@@ -1,5 +1,12 @@
 # powerpc-recomp-core
 
+Function ABI 3 appends the nonvolatile register bank and an interpreter
+continuation callback. Native calls and services publish complete architectural
+state, including registers kept in C locals within a function. Missing code
+transfers to the consumer callback; the consumer counts the miss and owns its
+continuation policy. DOL and REL sources must be regenerated together for this
+ABI. The callback does not compile code at runtime.
+
 The shared interpreter instruction bodies are in
 `include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers
 use these after a compiled-code miss and count the work they actually execute.
