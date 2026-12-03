@@ -301,7 +301,7 @@ static void emit_body(FILE* out, const PPCInst* in, bool checked, const NativeRe
         snprintf(immediate, sizeof(immediate), "(u32)(s32)(s16)DR_NATIVE_OPERAND(%u)", relocation->operand);
     else
         snprintf(immediate, sizeof(immediate), "0x%08Xu", (u32)(s32)in->simm);
-    if (native_fp_op(in->op) && emit_float(out,in,checked,immediate))
+    if (native_fp_op(in->op) && emit_float(out,in,checked,immediate,regs))
         return;
     const IntegerMemory memory = integer_memory[in->op];
     if (memory.bytes) {
