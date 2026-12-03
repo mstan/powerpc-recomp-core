@@ -13,7 +13,7 @@
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 3u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 4u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -21,6 +21,8 @@ typedef struct { f64 lane[2]; } DrNativeFloat;
 typedef struct {
     u32 address;
     DrNativeFunction run;
+    u32 size;
+    u64 digest;
 } DrNativeEntry;
 typedef struct {
     u32 address, size;
@@ -51,6 +53,16 @@ typedef enum {
     DR_NATIVE_MISS_TARGET,
     DR_NATIVE_MISS_CODE,
 } DrNativeMiss;
+
+/* Host slow paths can publish the active C locals before abandoning a native
+ * stack. The generated wrapper restores its caller's frame on every return. */
+typedef struct {
+    u32 *gpr,*cr,*lr,*ctr,*xer,*fpscr;
+    DrNativeFloat* fpr;
+    u64* work;
+    u32 gpr_mask,fpr_mask;
+    u32 remaining_cycles;
+} DrNativeFrame;
 
 /* Native bodies keep working registers in C locals and publish complete
  * architectural state before calls, services and interpreter continuations. */
@@ -97,7 +109,27 @@ struct DrNativeCpu {
     u32 nonvolatile_gpr[18];
     DrNativeFloat nonvolatile_fpr[18];
     void (*fallback)(DrNativeCpu*,u32 site,u32 target,DrNativeMiss);
+    void (*enter)(DrNativeCpu*,u32 pc);
+    DrNativeFrame* frame;
+    u64 instructions;
+    u32 instruction_pc;
 };
+
+static inline void dr_native_publish_frame(DrNativeCpu* cpu) {
+    const DrNativeFrame* f=cpu->frame;
+    if(!f)return;
+    for(unsigned i=0;i<32;++i) {
+        if(f->gpr_mask&(1u<<i)) {
+            if(i<14)cpu->gpr[i]=f->gpr[i];else cpu->nonvolatile_gpr[i-14]=f->gpr[i];
+        }
+        if(f->fpr_mask&(1u<<i)) {
+            if(i<14)cpu->fpr[i]=f->fpr[i];else cpu->nonvolatile_fpr[i-14]=f->fpr[i];
+        }
+    }
+    cpu->cr=*f->cr;cpu->lr=*f->lr;cpu->ctr=*f->ctr;cpu->xer=*f->xer;
+    if(f->fpscr)cpu->fpscr=*f->fpscr;
+    cpu->work=*f->work-f->remaining_cycles;
+}
 
 static inline _Noreturn void dr_native_fault(DrNativeCpu* cpu, u32 pc, u32 detail) {
     if (cpu->unsupported)

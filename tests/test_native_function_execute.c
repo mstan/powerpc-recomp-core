@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "backend/native_function_fp.h"
 #include <stdio.h>
+#include <setjmp.h>
 
 void dr_native_80003100(DrNativeCpu*, u8*);
 void dr_native_80003200(DrNativeCpu*, u8*);
@@ -14,6 +15,18 @@ void dr_native_80003B00(DrNativeCpu*, u8*);
 void dr_native_80003E00(DrNativeCpu*, u8*);
 void dr_native_C1003000(DrNativeCpu*, u8*);
 void dr_native_80004100(DrNativeCpu*, u8*);
+
+static jmp_buf rejected_entry;
+static void reject_entry(DrNativeCpu* cpu,u32 pc) {
+    if(pc!=0x80003300u || cpu->instructions || cpu->frame)abort();
+    longjmp(rejected_entry,1);
+}
+static bool native_entry_guard(void) {
+    DrNativeCpu cpu={.deadline=UINT64_MAX,.enter=reject_entry};
+    cpu.gpr[3]=0x13579bdfu;
+    if(setjmp(rejected_entry)==0){dr_native_80003300(&cpu,NULL);return false;}
+    return !cpu.instructions && !cpu.frame && cpu.gpr[3]==0x13579bdfu;
+}
 
 static void service(DrNativeCpu* cpu, u32 pc) {
     unsigned* calls = cpu->host;
@@ -143,6 +156,11 @@ static u32 shorten_deadline_on_read(DrNativeCpu* cpu,u32 address,unsigned bytes)
     DeadlineObservation* state=cpu->host;
     if(address!=0xcc008000u || bytes!=4u || state->reads!=state->services)
         abort();
+    const u64 charged=cpu->work;
+    dr_native_publish_frame(cpu);
+    if(!cpu->frame || cpu->instruction_pc!=0x80003b00u ||
+       cpu->gpr[4]!=2u-state->reads || cpu->instructions!=1u+4u*state->reads)abort();
+    cpu->work=charged;
     if(!state->reads) {
         state->first_work=cpu->work;
         cpu->deadline=cpu->work;
@@ -159,7 +177,7 @@ static bool native_observed_deadline(void) {
     cpu.gpr[3]=0xcc008000u;
     cpu.gpr[4]=2u;
     dr_native_80003B00(&cpu,NULL);
-    return state.reads==2u && state.services==1u && cpu.gpr[5]==2u;
+    return state.reads==2u && state.services==1u && cpu.gpr[5]==2u && cpu.instructions==9u && !cpu.frame;
 }
 
 static void observe_register_merge(DrNativeCpu* cpu,u32 pc) {
@@ -239,6 +257,7 @@ static bool native_scheduler_resume(void) {
 }
 
 int main(void) {
+    if(!native_entry_guard())return 43;
     if(!native_scheduler_resume())return 42;
     if (!native_mem1_access() || !native_double_access() || !native_observed_deadline() || !native_register_merge())
         return 1;
@@ -248,7 +267,7 @@ int main(void) {
     DrNativeCpu cpu = {.service = service, .observe_entry = observe_entry, .host = &calls};
     dr_native_80003100(&cpu, ram);
     if (cpu.gpr[3] != 20 || cpu.gpr[4] != 0 || dr_native_read_be(ram+24, 4) != 20 ||
-        calls < 2 || cpu.work < 27) {
+        calls < 2 || cpu.work < 27 || cpu.instructions!=28u || cpu.frame) {
         fprintf(stderr, "native function returned incorrect state or missed its safepoint\n");
         return 1;
     }

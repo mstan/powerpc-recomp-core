@@ -349,7 +349,8 @@ static bool emit_dol(const DOLFile* dol, const DrNativeSymbols* symbols, const c
         for (size_t i = 0; i < symbols->count; ++i) {
             const DrNativeSymbol* symbol = &symbols->entries[i];
             if (symbol->kind == DR_NATIVE_FUNCTION)
-                fprintf(catalog, "    {0x%08Xu, dr_native_%08X},\n", symbol->address, symbol->address);
+                fprintf(catalog, "    {0x%08Xu, dr_native_%08X, %uu, 0x%016llXull},\n", symbol->address, symbol->address,
+                        symbol->size,(unsigned long long)code_digest(dol_code(dol,symbol),symbol->size));
         }
         fprintf(catalog, "};\nconst size_t dr_native_dol_count = %zu;\n"
                 "const u32 dr_native_dol_entry = 0x%08Xu;\n", functions, entry->address);

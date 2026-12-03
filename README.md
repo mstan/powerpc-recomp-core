@@ -1,6 +1,6 @@
 # powerpc-recomp-core
 
-Function ABI 3 appends the nonvolatile register bank and an interpreter
+Function ABI 4 retains the nonvolatile register bank and interpreter
 continuation callback. Native calls and services publish complete architectural
 state, including registers kept in C locals within a function. Missing code
 transfers to the consumer callback; the consumer counts the miss and owns its
@@ -15,6 +15,15 @@ The continuation token does not save registers. `thread_save` receives all 32
 GPR locals; the nonvolatile FPR bank is published before that callback. Services
 that run another guest thread on a fiber must preserve and restore these banks
 per thread before returning to the suspended native body.
+
+ABI 4 adds each function's original byte range/digest and calls `enter` before
+executing its body. A host can reject a changed function while retaining other
+verified entries. `instructions` counts executed native guest instructions,
+independently of the cycle coordinate in `work`. Slow callbacks may call
+`dr_native_publish_frame` to publish the active C locals at `instruction_pc`
+before leaving the stack. A fiber host preserves `frame` with the suspended
+thread and restores it when switching back; generated wrappers restore their
+caller's frame on ordinary returns and continuation unwinds.
 
 The shared interpreter instruction bodies are in
 `include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers
