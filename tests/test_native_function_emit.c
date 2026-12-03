@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "backend/native_function_emit.h"
+#include <stdlib.h>
+#include <string.h>
+
+static int symbol_address_order(const void* left,const void* right) {
+    const DrNativeSymbol* a=left;const DrNativeSymbol* b=right;
+    return (a->address>b->address)-(a->address<b->address);
+}
 
 int main(int argc, char** argv) {
     if (argc != 2)
@@ -18,6 +25,8 @@ int main(int argc, char** argv) {
     const u32 shortened_deadline=0x80003b00;
     const u32 register_merge = 0x80003e00, register_writer = 0x80003f00, register_observer = 0x80004000;
     const u32 scheduler=0x80004100, resume_dispatch=0x80004140;
+    const u32 fpu_context=0x80004200;
+    const u32 fallthrough=0x80004300;
     DrNativeSymbol entries[] = {
         {caller, 32, DR_NATIVE_FUNCTION, 0},
         {callee, 8, DR_NATIVE_FUNCTION, 0},
@@ -37,8 +46,15 @@ int main(int argc, char** argv) {
         {shortened_deadline, 20, DR_NATIVE_FUNCTION, 0},
         {scheduler, 44, DR_NATIVE_FUNCTION, 0},
         {resume_dispatch, 12, DR_NATIVE_FUNCTION, 0},
+        {fpu_context, 24, DR_NATIVE_FUNCTION, 0},
+        {fallthrough, 4, DR_NATIVE_FUNCTION, 0},
     };
-    DrNativeSymbols symbols = {entries, sizeof(entries)/sizeof(*entries)};
+    /* Production symbol ingestion sorts the lookup index. Keep fixture IDs
+     * stable while giving its binary searches that same contract. */
+    DrNativeSymbol lookup[sizeof(entries)/sizeof(*entries)];
+    memcpy(lookup,entries,sizeof(entries));
+    qsort(lookup,sizeof(lookup)/sizeof(*lookup),sizeof(*lookup),symbol_address_order);
+    DrNativeSymbols symbols = {lookup, sizeof(lookup)/sizeof(*lookup)};
     const u32 call_word = 0x48000001u | (callee - (caller+8));
     /* Four native calls from a local loop, followed by a guest-endian store. */
     const u32 words[] = {0x38600000, 0x38800004, call_word, 0x3884ffff,
@@ -144,6 +160,17 @@ int main(int argc, char** argv) {
     const DrNativeEmission thread_save={.thread_save_site=scheduler+8u};
     emitted=emitted && dr_emit_native_function(out,&symbols,&entries[16],scheduler_code,&thread_save) &&
         dr_emit_native_function(out,&symbols,&entries[17],dispatch_code,&plain);
+    const PPCInst fpu_context_code[]={
+        ppc_decode(0x38800007,fpu_context),          /* li r4,7 */
+        ppc_decode(0x11c00890,fpu_context+4u),       /* ps_mr f14,f1 */
+        ppc_decode(0x7c600124,fpu_context+8u),       /* mtmsr r3 */
+        ppc_decode(0x38840001,fpu_context+12u),      /* addi r4,r4,1 */
+        ppc_decode(0x10607090,fpu_context+16u),      /* ps_mr f3,f14 */
+        ppc_decode(0x4e800020,fpu_context+20u),
+    };
+    emitted=emitted && dr_emit_native_function(out,&symbols,&entries[18],fpu_context_code,&plain);
+    const PPCInst fallthrough_code=ppc_decode(0x38630001,fallthrough);
+    emitted=emitted && dr_emit_native_function(out,&symbols,&entries[19],&fallthrough_code,&plain);
     const PPCInst relocated_code[]={ppc_decode(0x38600000,relocated),
         ppc_decode(0x48000001,relocated+4u),ppc_decode(0x4e800020,relocated+8u)};
     const DrNativeRelocation relocations[]={

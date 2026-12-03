@@ -13,7 +13,7 @@
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 4u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 5u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -52,6 +52,7 @@ typedef enum {
     DR_NATIVE_MISS_INSTRUCTION,
     DR_NATIVE_MISS_TARGET,
     DR_NATIVE_MISS_CODE,
+    DR_NATIVE_MISS_FP_STATE,
 } DrNativeMiss;
 
 /* Host slow paths can publish the active C locals before abandoning a native

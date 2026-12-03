@@ -1,6 +1,6 @@
 # powerpc-recomp-core
 
-Function ABI 4 retains the nonvolatile register bank and interpreter
+Function ABI 5 retains the nonvolatile register bank and interpreter
 continuation callback. Native calls and services publish complete architectural
 state, including registers kept in C locals within a function. Missing code
 transfers to the consumer callback; the consumer counts the miss and owns its
@@ -16,14 +16,27 @@ GPR locals; the nonvolatile FPR bank is published before that callback. Services
 that run another guest thread on a fiber must preserve and restore these banks
 per thread before returning to the suspended native body.
 
-ABI 4 adds each function's original byte range/digest and calls `enter` before
-executing its body. A host can reject a changed function while retaining other
+ABI 4 added DOL function byte ranges/digests (RELs use their linked catalog)
+and calls `enter` before executing its body. A host can reject a changed function while retaining other
 verified entries. `instructions` counts executed native guest instructions,
-independently of the cycle coordinate in `work`. Slow callbacks may call
+independently of the cycle coordinate in `work`. Slow callbacks must call
 `dr_native_publish_frame` to publish the active C locals at `instruction_pc`
 before leaving the stack. A fiber host preserves `frame` with the suspended
 thread and restores it when switching back; generated wrappers restore their
 caller's frame on ordinary returns and continuation unwinds.
+Full publications clear the frame's unretired cycle suffix, so publishing it
+again at a missing target preserves the already charged work coordinate.
+
+ABI 5 requires regenerated DOL/REL bodies with FPU availability guards. When
+`system` is provided, `DR_NATIVE_MSR_READ` must return the actual MSR, including
+FP (bit 0x2000). Availability is cached only until the next call, service,
+resume or system operation. An unavailable FP instruction (or inline FP-helper
+group) publishes its current frame, excludes the unexecuted instruction from
+the native count and calls the non-returning fallback with
+`DR_NATIVE_MISS_FP_STATE`. The counted interpreter performs the architectural
+lazy-FPU trap; integer-only functions do not require FP enabled. Hosts without
+a system callback model a permanently enabled FPU. The register layout is
+unchanged; consumers must reject ABI 4 generated sources to avoid stale guards.
 
 The shared interpreter instruction bodies are in
 `include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers

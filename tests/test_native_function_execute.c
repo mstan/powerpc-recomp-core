@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-#include "backend/native_function_fp.h"
 #include <stdio.h>
 #include <setjmp.h>
+#include "backend/native_function_fp.h"
 
 void dr_native_80003100(DrNativeCpu*, u8*);
 void dr_native_80003200(DrNativeCpu*, u8*);
@@ -15,6 +15,8 @@ void dr_native_80003B00(DrNativeCpu*, u8*);
 void dr_native_80003E00(DrNativeCpu*, u8*);
 void dr_native_C1003000(DrNativeCpu*, u8*);
 void dr_native_80004100(DrNativeCpu*, u8*);
+void dr_native_80004200(DrNativeCpu*, u8*);
+void dr_native_80004300(DrNativeCpu*, u8*);
 
 static jmp_buf rejected_entry;
 static void reject_entry(DrNativeCpu* cpu,u32 pc) {
@@ -44,6 +46,7 @@ static void observe_entry(DrNativeCpu* cpu, u32 pc) {
 
 static u32 return_interrupt(DrNativeCpu* cpu, u32 pc, DrNativeSystemOp op,
                             u32 selector, u32 value) {
+    if(op==DR_NATIVE_MSR_READ)return 0x2000u;
     if (pc != 0x80003700u || op != DR_NATIVE_RFI || selector || value)
         abort();
     return cpu->gpr[6];
@@ -221,6 +224,7 @@ static void save_probe(DrNativeCpu* cpu,u32 context,u32 pc,void* continuation,co
 }
 
 static u32 resume_probe(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
+    if(op==DR_NATIVE_MSR_READ)return 0x2000u;
     ResumeProbe* probe=cpu->host;
     if(pc!=0x80003700u || op!=DR_NATIVE_RFI || selector || value || !probe->continuation) {
         fprintf(stderr,"bad scheduler resume: pc=%08x op=%u saved=%d\n",pc,(unsigned)op,probe->continuation!=NULL);
@@ -256,7 +260,81 @@ static bool native_scheduler_resume(void) {
         !probe.continuation && probe.saves==1 && probe.resumes==1;
 }
 
+typedef struct {jmp_buf exit;u32 msr,site;unsigned reads,misses;} FpuProbe;
+static u32 fpu_system(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
+    FpuProbe* probe=cpu->host;(void)pc;(void)selector;
+    if(op==DR_NATIVE_MSR_READ){++probe->reads;return probe->msr;}
+    if(op==DR_NATIVE_MSR_WRITE){probe->msr=value;return 0;}
+    abort();
+}
+static void fpu_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    FpuProbe* probe=cpu->host;
+    if(site!=target || reason!=DR_NATIVE_MISS_FP_STATE)abort();
+    probe->site=site;++probe->misses;
+    cpu->frame=NULL;
+    longjmp(probe->exit,1);
+}
+static bool native_fpu_state(void) {
+    /* Static storage remains defined after the generated stack is unwound. */
+    static FpuProbe probe;static DrNativeCpu cpu;
+    memset(&probe,0,sizeof(probe));
+    cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=fpu_system,.host=&probe};
+    u8 ram[64]={0};dr_native_80003100(&cpu,ram);
+    if(probe.reads || cpu.instructions!=28u)return false; /* Integer code needs no FP enable. */
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        memset(&probe,0,sizeof(probe));probe.msr=scenario ? 0x2000u : 0;
+        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=fpu_system,.fallback=fpu_miss,.host=&probe};
+        cpu.gpr[3]=scenario==2 ? 0x2000u : 0;
+        cpu.fpr[1]=(DrNativeFloat){{1.25,-2.5}};
+        cpu.fpr[3]=(DrNativeFloat){{-3.0,-4.0}};
+        cpu.nonvolatile_fpr[0]=(DrNativeFloat){{7.0,8.0}};
+        if(setjmp(probe.exit)==0) {
+            dr_native_80004200(&cpu,NULL);
+            if(scenario!=2)return false;
+        } else if(scenario==2)return false;
+        const unsigned expected=scenario==0 ? 1u : scenario==1 ? 4u : 6u;
+        if(cpu.instructions!=expected || cpu.frame || probe.reads!=(scenario ? 2u : 1u) ||
+           probe.misses!=(scenario==2 ? 0u : 1u) || cpu.gpr[4]!=(scenario ? 8u : 7u))return false;
+        if(scenario!=2 && probe.site!=0x80004200u+(scenario ? 16u : 4u))return false;
+        if(cpu.nonvolatile_fpr[0].lane[0]!=(scenario ? 1.25 : 7.0) ||
+           cpu.nonvolatile_fpr[0].lane[1]!=(scenario ? -2.5 : 8.0))return false;
+        if(cpu.fpr[3].lane[0]!=(scenario==2 ? 1.25 : -3.0) ||
+           cpu.fpr[3].lane[1]!=(scenario==2 ? -2.5 : -4.0))return false;
+    }
+    return true;
+}
+
+static jmp_buf published_target_exit;
+static u64 target_before,target_after;
+static void published_target_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    if(reason!=DR_NATIVE_MISS_TARGET ||
+       !((site==0x80004304u && target==site) || (site==0x80003304u && target==0x90008000u))) {
+        fprintf(stderr,"unexpected published miss site=%08x target=%08x reason=%u\n",site,target,(unsigned)reason);
+        abort();
+    }
+    target_before=cpu->work;
+    dr_native_publish_frame(cpu); /* The production host now does this on every miss. */
+    target_after=cpu->work;cpu->frame=NULL;
+    longjmp(published_target_exit,1);
+}
+static bool native_published_target(void) {
+    static DrNativeCpu cpu;
+    for(volatile unsigned branch=0;branch<2;++branch) {
+        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.fallback=published_target_miss};
+        cpu.gpr[3]=branch ? 0x90008000u : 110u;
+        if(setjmp(published_target_exit)==0) {
+            if(branch)dr_native_80003300(&cpu,NULL);else dr_native_80004300(&cpu,NULL);
+            return false;
+        }
+        if(!target_before || target_before!=target_after || cpu.instructions!=(branch ? 2u : 1u) ||
+           (!branch && cpu.gpr[3]!=111u))return false;
+    }
+    return true;
+}
+
 int main(void) {
+    if(!native_published_target())return 45;
+    if(!native_fpu_state())return 44;
     if(!native_entry_guard())return 43;
     if(!native_scheduler_resume())return 42;
     if (!native_mem1_access() || !native_double_access() || !native_observed_deadline() || !native_register_merge())
