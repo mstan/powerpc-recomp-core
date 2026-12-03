@@ -91,6 +91,12 @@ static u32 emit_stack_span(FILE* out,const PPCInst* instructions,const u8* leade
     }
     if(span.accesses<3u)
         return start;
+    /* Admission can publish a stack write. If this mixed group needs the
+     * FPU, reject the group before that observation when it is unavailable. */
+    for(u32 i=start;i<after;++i)if(native_fp_op(instructions[i].op)) {
+        emit_fp_check(out,first);
+        break;
+    }
     fprintf(out,"#if defined(DR_NATIVE_STACK_SPANS) && DR_NATIVE_STACK_SPANS\n"
                 "    if(dr_native_stack_span(cpu,mem,r[1],%d,%d,%s)) {\n",
             span.first,span.limit,span.writing ? "true" : "false");
