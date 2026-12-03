@@ -151,7 +151,7 @@ static bool emit_rel(const RelEmission* data,const DrNativeSymbols* symbols,cons
         for(size_t i=0;i<symbols->count;++i) {
             const DrNativeSymbol* fn=symbols->entries+i;
             if(fn->kind==DR_NATIVE_FUNCTION)
-                fprintf(catalog,"    {0x%08Xu,dr_native_%08X},\n",fn->address,fn->address);
+                fprintf(catalog,"    {0x%08Xu,dr_native_%08X,%uu,0},\n",fn->address,fn->address,fn->size);
         }
         fprintf(catalog,"};\nconst DrNativeRelCode dr_native_rel_code_%u = {\n"
                         "    .module_id=%uu,.section=%uu,.canonical=0x%08Xu,.size=%uu,\n"

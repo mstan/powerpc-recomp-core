@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
         {register_writer, 8, DR_NATIVE_FUNCTION, 0},
         {register_observer, 4, DR_NATIVE_FUNCTION, 0},
         {shortened_deadline, 20, DR_NATIVE_FUNCTION, 0},
-        {scheduler, 32, DR_NATIVE_FUNCTION, 0},
+        {scheduler, 44, DR_NATIVE_FUNCTION, 0},
         {resume_dispatch, 12, DR_NATIVE_FUNCTION, 0},
     };
     DrNativeSymbols symbols = {entries, sizeof(entries)/sizeof(*entries)};
@@ -125,20 +125,23 @@ int main(int argc, char** argv) {
         dr_emit_native_function(out,&symbols,&entries[15],observed_loop,&checked);
     const PPCInst scheduler_code[]={
         ppc_decode(0x39c01234, scheduler),
-        ppc_decode(0x48000001u|((callee-(scheduler+4u))&0x03fffffcu),scheduler+4u),
-        ppc_decode(0x2c030000, scheduler+8u),
-        ppc_decode(0x4082000c, scheduler+12u),
-        ppc_decode(0x39c06789, scheduler+16u),
-        ppc_decode(0x48000001u|(resume_dispatch-(scheduler+20u)),scheduler+20u),
-        ppc_decode(0x7dc37378, scheduler+24u),
-        ppc_decode(0x4e800020, scheduler+28u),
+        ppc_decode(0x11c00890, scheduler+4u),          /* ps_mr f14,f1 */
+        ppc_decode(0x48000001u|((callee-(scheduler+8u))&0x03fffffcu),scheduler+8u),
+        ppc_decode(0x2c030000, scheduler+12u),
+        ppc_decode(0x40820010, scheduler+16u),
+        ppc_decode(0x39c06789, scheduler+20u),
+        ppc_decode(0x11c01090, scheduler+24u),         /* ps_mr f14,f2 */
+        ppc_decode(0x48000001u|(resume_dispatch-(scheduler+28u)),scheduler+28u),
+        ppc_decode(0x7dc37378, scheduler+32u),
+        ppc_decode(0x10607090, scheduler+36u),         /* ps_mr f3,f14 */
+        ppc_decode(0x4e800020, scheduler+40u),
     };
     const PPCInst dispatch_code[]={
         ppc_decode(0x48000001u|((interrupt_return-resume_dispatch)&0x03fffffcu),resume_dispatch),
         ppc_decode(0x38e00073, resume_dispatch+4u),
         ppc_decode(0x4e800020, resume_dispatch+8u),
     };
-    const DrNativeEmission thread_save={.thread_save_site=scheduler+4u};
+    const DrNativeEmission thread_save={.thread_save_site=scheduler+8u};
     emitted=emitted && dr_emit_native_function(out,&symbols,&entries[16],scheduler_code,&thread_save) &&
         dr_emit_native_function(out,&symbols,&entries[17],dispatch_code,&plain);
     const PPCInst relocated_code[]={ppc_decode(0x38600000,relocated),

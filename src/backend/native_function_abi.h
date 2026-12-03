@@ -13,7 +13,7 @@
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 2u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 4u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -21,6 +21,8 @@ typedef struct { f64 lane[2]; } DrNativeFloat;
 typedef struct {
     u32 address;
     DrNativeFunction run;
+    u32 size;
+    u64 digest;
 } DrNativeEntry;
 typedef struct {
     u32 address, size;
@@ -46,9 +48,24 @@ typedef enum {
     DR_NATIVE_WAIT_TB_LOW,
 } DrNativeSystemOp;
 
-/* Native calls exchange the guest ABI's volatile integer arguments and
- * results and its stack pointer. Callee-preserved registers stay in C locals.
- * System entry points requiring additional state use dedicated host bindings. */
+typedef enum {
+    DR_NATIVE_MISS_INSTRUCTION,
+    DR_NATIVE_MISS_TARGET,
+    DR_NATIVE_MISS_CODE,
+} DrNativeMiss;
+
+/* Host slow paths can publish the active C locals before abandoning a native
+ * stack. The generated wrapper restores its caller's frame on every return. */
+typedef struct {
+    u32 *gpr,*cr,*lr,*ctr,*xer,*fpscr;
+    DrNativeFloat* fpr;
+    u64* work;
+    u32 gpr_mask,fpr_mask;
+    u32 remaining_cycles;
+} DrNativeFrame;
+
+/* Native bodies keep working registers in C locals and publish complete
+ * architectural state before calls, services and interpreter continuations. */
 struct DrNativeCpu {
     u32 gpr[14], cr, lr, ctr, xer;
     DrNativeFloat fpr[14];
@@ -71,7 +88,9 @@ struct DrNativeCpu {
     bool direct_stores;
     void (*service)(DrNativeCpu*, u32 pc);
     void (*observe_entry)(DrNativeCpu*, u32 pc);
-    /* A pending resume identifies one live continuation on the active fiber. */
+    /* A pending resume identifies one live continuation on the active fiber.
+     * The token contains no register snapshot: the host must restore the
+     * resumed thread's nonvolatile_* banks before setting resume. */
     void* resume;
     void (*resume_landed)(DrNativeCpu*);
     void (*thread_save)(DrNativeCpu*,u32 context,u32 resume_pc,void* continuation,const u32* gpr);
@@ -81,12 +100,46 @@ struct DrNativeCpu {
     u32 (*system)(DrNativeCpu*, u32 pc, DrNativeSystemOp, u32 selector, u32 value);
     void (*unsupported)(DrNativeCpu*, u32 pc, u32 detail);
     void* host;
+    /* Complete architectural state at published boundaries. Callee registers
+     * remain local within a body, and are published before a call or service.
+     * The host seeds these before native entry and restores them per thread
+     * across every resume/context switch, including fiber-based services.
+     * thread_save receives all GPR locals; this FPR bank is already published.
+     * Appended storage preserves the volatile register layout above. */
+    u32 nonvolatile_gpr[18];
+    DrNativeFloat nonvolatile_fpr[18];
+    void (*fallback)(DrNativeCpu*,u32 site,u32 target,DrNativeMiss);
+    void (*enter)(DrNativeCpu*,u32 pc);
+    DrNativeFrame* frame;
+    u64 instructions;
+    u32 instruction_pc;
 };
+
+static inline void dr_native_publish_frame(DrNativeCpu* cpu) {
+    const DrNativeFrame* f=cpu->frame;
+    if(!f)return;
+    for(unsigned i=0;i<32;++i) {
+        if(f->gpr_mask&(1u<<i)) {
+            if(i<14)cpu->gpr[i]=f->gpr[i];else cpu->nonvolatile_gpr[i-14]=f->gpr[i];
+        }
+        if(f->fpr_mask&(1u<<i)) {
+            if(i<14)cpu->fpr[i]=f->fpr[i];else cpu->nonvolatile_fpr[i-14]=f->fpr[i];
+        }
+    }
+    cpu->cr=*f->cr;cpu->lr=*f->lr;cpu->ctr=*f->ctr;cpu->xer=*f->xer;
+    if(f->fpscr)cpu->fpscr=*f->fpscr;
+    cpu->work=*f->work-f->remaining_cycles;
+}
 
 static inline _Noreturn void dr_native_fault(DrNativeCpu* cpu, u32 pc, u32 detail) {
     if (cpu->unsupported)
         cpu->unsupported(cpu, pc, detail);
     abort();
+}
+
+static inline _Noreturn void dr_native_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    if(cpu->fallback)cpu->fallback(cpu,site,target,reason);
+    dr_native_fault(cpu,site,target);
 }
 
 static inline DrNativeFunction dr_native_linked(DrNativeCpu* cpu, u32 pc, u32 target) {
@@ -96,7 +149,7 @@ static inline DrNativeFunction dr_native_linked(DrNativeCpu* cpu, u32 pc, u32 ta
         if (entry)
             return entry;
     }
-    dr_native_fault(cpu, pc, target);
+    dr_native_miss(cpu, pc, target,DR_NATIVE_MISS_TARGET);
 }
 
 static inline bool dr_native_cond(u32 cr, u32* ctr, unsigned bo, unsigned bi) {

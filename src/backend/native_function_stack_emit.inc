@@ -47,6 +47,18 @@ static bool stack_span_access(const PPCInst* in,NativeStackSpan* access,bool* ch
     return true;
 }
 
+static void emit_stack_instructions(FILE* out,const PPCInst* instructions,u32 start,u32 after,
+                                    bool checked,const NativeRegisters* regs) {
+    u32 remaining=regs->remaining_cycles;
+    for(u32 i=start;i<after;++i) {
+        if(i!=start)fputs("    ++cpu->instructions;\n",out);
+        fprintf(out,"    cpu->instruction_pc=DR_NATIVE_GUEST_PC(0x%08Xu); active.remaining_cycles=%uu;\n",
+                instructions[i].address,remaining);
+        emit_body(out,instructions+i,checked,regs,NULL);
+        remaining-=dr_ppc_num_cycles(instructions[i].op);
+    }
+}
+
 /* Keep guest stack bytes in the real backing. Elide repeated dispatch only
  * within a branch-free memory group on the mapped alias, and re-admit across
  * any boundary that can change addresses or let a guest or host observe it. */
@@ -82,11 +94,9 @@ static u32 emit_stack_span(FILE* out,const PPCInst* instructions,const u8* leade
     fprintf(out,"#if defined(DR_NATIVE_STACK_SPANS) && DR_NATIVE_STACK_SPANS\n"
                 "    if(dr_native_stack_span(cpu,mem,r[1],%d,%d,%s)) {\n",
             span.first,span.limit,span.writing ? "true" : "false");
-    for(u32 i=start;i<after;++i)
-        emit_body(out,instructions+i,false,regs,NULL);
+    emit_stack_instructions(out,instructions,start,after,false,regs);
     fputs("    } else\n#endif\n    {\n",out);
-    for(u32 i=start;i<after;++i)
-        emit_body(out,instructions+i,true,regs,NULL);
+    emit_stack_instructions(out,instructions,start,after,true,regs);
     fputs("    }\n",out);
     return after;
 }

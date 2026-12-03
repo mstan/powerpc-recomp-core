@@ -30,10 +30,16 @@ static const u16 fp_memory[PPC_OP_COUNT]={
     [PPC_OP_PSQ_STUX]=FP_QUANT|MEM_STORE|MEM_INDEXED|MEM_UPDATE,
 };
 
-static void emit_fp_memory(FILE* out,const PPCInst* in,bool checked,unsigned flags,const char* immediate) {
+static void emit_fp_memory(FILE* out,const PPCInst* in,bool checked,unsigned flags,const char* immediate,const NativeRegisters* regs) {
     const bool store=(flags&MEM_STORE)!=0;
     emit_address(out,in,flags,immediate);
     if (flags&FP_QUANT) {
+        /* Reject before any read/write: the shared interpreter owns the
+         * guest program/alignment exception, with the complete live bank. */
+        fprintf(out,"    const u32 quant_type=(cpu->gqr[%u] >> %uu) & 7u;\n",in->i,store?0u:16u);
+        fputs("    if ((quant_type>0u && quant_type<4u) || (!quant_type && (ea&3u))) {\n",out);
+        emit_fault(out,in,regs);
+        fputs("    }\n",out);
         if (store)
             fprintf(out,"    dr_native_quant_store(cpu,mem,DR_NATIVE_GUEST_PC(0x%08Xu),ea,cpu->gqr[%u],%u,%s,f[%u]);\n",
                     in->address,in->i,in->w,timing_arguments(checked),in->rS);
@@ -142,10 +148,10 @@ static bool emit_float_math(FILE* out,const PPCInst* in) {
     return true;
 }
 
-static bool emit_float(FILE* out,const PPCInst* in,bool checked,const char* immediate) {
+static bool emit_float(FILE* out,const PPCInst* in,bool checked,const char* immediate,const NativeRegisters* regs) {
     const unsigned memory=fp_memory[in->op];
     if (memory) {
-        emit_fp_memory(out,in,checked,memory,immediate);
+        emit_fp_memory(out,in,checked,memory,immediate,regs);
         return true;
     }
     const unsigned dst_shift=28u-4u*in->crfD;

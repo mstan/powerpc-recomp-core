@@ -20,11 +20,11 @@ typedef struct {
     u32 gpr, fpr;
     bool floating, saving_thread;
     u64 dirty;
+    u32 remaining_cycles;
 } NativeRegisters;
 
-/* Nonvolatile registers remain on the host stack. Of the shared registers,
- * copy only those referenced by this frame. The rest stay in canonical state
- * across calls, observers and safepoints. */
+/* Publish referenced registers at caller/service boundaries, including the
+ * callee bank needed by an interpreter continuation. */
 static void emit_register_copy(FILE* out, u32 mask, const char* to, const char* from) {
     unsigned first = 0;
     while (mask) {
@@ -37,12 +37,21 @@ static void emit_register_copy(FILE* out, u32 mask, const char* to, const char* 
         do {
             ++count;
             mask >>= 1;
-        } while (mask & 1u);
+        } while ((mask & 1u) && first+count!=NativeFprBase);
+        const char* destination=to;
+        const char* source=from;
+        unsigned destination_first=first,source_first=first;
+        if(first>=NativeFprBase) {
+            if(!strcmp(to,"cpu->gpr")){destination="cpu->nonvolatile_gpr";destination_first-=NativeFprBase;}
+            if(!strcmp(to,"cpu->fpr")){destination="cpu->nonvolatile_fpr";destination_first-=NativeFprBase;}
+            if(!strcmp(from,"cpu->gpr")){source="cpu->nonvolatile_gpr";source_first-=NativeFprBase;}
+            if(!strcmp(from,"cpu->fpr")){source="cpu->nonvolatile_fpr";source_first-=NativeFprBase;}
+        }
         if (count == 1)
-            fprintf(out, "    %s[%u] = %s[%u];\n", to, first, from, first);
+            fprintf(out, "    %s[%u] = %s[%u];\n", destination,destination_first,source,source_first);
         else
             fprintf(out, "    memcpy(%s+%u, %s+%u, %uu*sizeof(%s[0]));\n",
-                    to, first, from, first, count, to);
+                    destination,destination_first,source,source_first,count,destination);
         first += count;
     }
 }
@@ -58,14 +67,14 @@ static void emit_reload(FILE* out, const NativeRegisters* regs) {
 }
 
 static void emit_publish(FILE* out, const NativeRegisters* regs) {
-    emit_register_copy(out, regs->gpr & (u32)regs->dirty, "cpu->gpr", "r");
+    emit_register_copy(out, regs->gpr & ((u32)regs->dirty | ~(u32)NATIVE_GPR_MASK), "cpu->gpr", "r");
     if (regs->dirty & NATIVE_CR) fputs("    cpu->cr = cr;\n",out);
     if (regs->dirty & NATIVE_LR) fputs("    cpu->lr = lr;\n",out);
     if (regs->dirty & NATIVE_CTR) fputs("    cpu->ctr = ctr;\n",out);
     if (regs->dirty & NATIVE_XER) fputs("    cpu->xer = xer;\n",out);
     fputs("    cpu->work = work;\n",out);
     if (regs->floating) {
-        emit_register_copy(out, regs->fpr & (u32)(regs->dirty >> NativeFprBase), "cpu->fpr", "f");
+        emit_register_copy(out, regs->fpr & ((u32)(regs->dirty >> NativeFprBase) | ~(u32)NATIVE_GPR_MASK), "cpu->fpr", "f");
         if (regs->dirty & NATIVE_FPSCR) fputs("    cpu->fpscr = fpscr;\n",out);
     }
 }
@@ -94,8 +103,15 @@ static void emit_clock_publish(FILE* out) {
 static void emit_clock_reload(FILE* out) {
     fputs("    work = cpu->work;\n",out);
 }
-static void emit_fault(FILE* out, const PPCInst* in) {
-    fprintf(out, "    dr_native_fault(cpu, DR_NATIVE_GUEST_PC(0x%08Xu), 0x%08Xu);\n", in->address, in->raw);
+static void emit_fault(FILE* out, const PPCInst* in,const NativeRegisters* regs) {
+    emit_register_copy(out,regs->gpr,"cpu->gpr","r");
+    fputs("    cpu->cr=cr; cpu->lr=lr; cpu->ctr=ctr; cpu->xer=xer;\n",out);
+    if(regs->floating) {
+        emit_register_copy(out,regs->fpr,"cpu->fpr","f");
+        fputs("    cpu->fpscr=fpscr;\n",out);
+    }
+    fprintf(out,"    cpu->work=work-%uu;\n    --cpu->instructions;\n",regs->remaining_cycles);
+    fprintf(out, "    dr_native_miss(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MISS_INSTRUCTION);\n",in->address,in->address);
 }
 
 static void emit_cmp(FILE* out, const PPCInst* in, bool immediate, bool sign) {
@@ -264,7 +280,7 @@ static void emit_system(FILE* out, const PPCInst* in, const char* operation, boo
 static void emit_storage_effect(FILE* out, const PPCInst* in, const char* operation, bool indexed, const NativeRegisters* regs) {
     if (indexed)
         emit_address(out, in, MEM_INDEXED, NULL);
-    const bool context = in->op == PPC_OP_SC;
+    const bool context = in->op == PPC_OP_SC || in->op == PPC_OP_ICBI;
     if (context) emit_publish(out,regs);
     else emit_clock_publish(out);
     fprintf(out, "    if (!cpu->system) dr_native_fault(cpu, DR_NATIVE_GUEST_PC(0x%08Xu), 0x%08Xu);\n", in->address, in->raw);
@@ -285,7 +301,7 @@ static void emit_body(FILE* out, const PPCInst* in, bool checked, const NativeRe
         snprintf(immediate, sizeof(immediate), "(u32)(s32)(s16)DR_NATIVE_OPERAND(%u)", relocation->operand);
     else
         snprintf(immediate, sizeof(immediate), "0x%08Xu", (u32)(s32)in->simm);
-    if (native_fp_op(in->op) && emit_float(out,in,checked,immediate))
+    if (native_fp_op(in->op) && emit_float(out,in,checked,immediate,regs))
         return;
     const IntegerMemory memory = integer_memory[in->op];
     if (memory.bytes) {
@@ -494,7 +510,7 @@ static void emit_body(FILE* out, const PPCInst* in, bool checked, const NativeRe
     default:
         break;
     }
-    emit_fault(out, in);
+    emit_fault(out, in,regs);
 }
 
 #include "native_function_stack_emit.inc"
@@ -522,6 +538,7 @@ static void emit_save_restore(FILE* out, const DrNativeSymbol* helper, bool chec
                                     (save ? PPC_OP_STW : PPC_OP_LWZ);
     const u32 cost = count*dr_ppc_num_cycles(operation)+dr_ppc_num_cycles(PPC_OP_BCLR);
     fprintf(out, "    work += %uu;\n", cost);
+    fprintf(out, "    cpu->instructions += %uu;\n", count+1u);
     for (unsigned reg = helper->first_register; reg < 32; ++reg) {
         const unsigned distance = (32u-reg)*width;
         if (fp && save)
@@ -569,10 +586,7 @@ static void emit_transfer(FILE* out, const PPCInst* in, DrNativeTransfer edge,
         break;
     case DR_NATIVE_BRANCH_FUNCTION: case DR_NATIVE_CALL_FUNCTION:
         if(in->address==emission->thread_save_site) {
-            fputs("    { const u32 context = r[3];\n"
-                  "    for (unsigned reg=14;reg<32;++reg) saved_gpr[reg-14]=r[reg];\n",out);
-            if(regs->floating)
-                fputs("    for (unsigned reg=14;reg<32;++reg) saved_fpr[reg-14]=f[reg];\n",out);
+            fputs("    { const u32 context = r[3];\n",out);
         }
         fprintf(out, "    { extern void dr_native_%08X(DrNativeCpu*, u8*);\n", edge.target);
         emit_publish(out,regs);
@@ -623,7 +637,7 @@ static void emit_transfer(FILE* out, const PPCInst* in, DrNativeTransfer edge,
             emit_reload(out,regs);
         break;
     default:
-        emit_fault(out, in);
+        emit_fault(out, in,regs);
         break;
     }
     if (conditional)
@@ -641,8 +655,10 @@ static void emit_relocated_branch(FILE* out,const PPCInst* in,const DrNativeRelo
     if (in->lk)
         fputs("    lr = site + 4u;\n", out);
     if(relocation->helper) {
-        fprintf(out,"    if (target != 0x%08Xu) dr_native_fault(cpu, site, target);\n",
+        fprintf(out,"    if (target != 0x%08Xu) {\n",
                 relocation->helper->address);
+        emit_publish(out,regs);
+        fputs("    dr_native_miss(cpu,site,target,DR_NATIVE_MISS_TARGET);\n    }\n",out);
         emit_save_restore(out,relocation->helper,checked);
         fputs("    }\n",out);
         if(!in->lk) {
@@ -753,6 +769,13 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
     for (u32 i = 0; i < count; ++i) {
         const PPCInst* in = &instructions[i];
         include_instruction_registers(&registers,in);
+        /* An instruction-cache publication can leave native execution here.
+         * Charge its block only through this instruction, with no future work
+         * to undo after an earlier device observation. */
+        if(in->op==PPC_OP_ICBI) {
+            leaders[i]|=BLOCK_START;
+            if(i+1<count)leaders[i+1]|=BLOCK_START;
+        }
         if (in->address != function->address + i*4u || in->embedded_data) {
             free(leaders);
             return false;
@@ -788,37 +811,37 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
     }
     if (emission->rel_action!=DR_NATIVE_REL_NO_TRANSITION)registers.gpr |= native_register(3);
     if (emission->timebase_wait)registers.gpr |= native_register(emission->wait_target_register);
-    registers.gpr &= UINT32_MAX >> (32u - sizeof(((DrNativeCpu*)0)->gpr)/sizeof(u32));
-    registers.fpr &= UINT32_MAX >> (32u - sizeof(((DrNativeCpu*)0)->fpr)/sizeof(DrNativeFloat));
     NativeRegisterFlow* flow=saving_thread ? NULL :
         native_register_flow(symbols,function,instructions,count,emission);
     if(!saving_thread && !flow) {
         free(leaders);
         return false;
     }
-    if(emission->observe_scope) {
-        fprintf(out,"static void dr_native_body_%08X(DrNativeCpu*,u8*);\n"
-                    "void dr_native_%08X(DrNativeCpu* cpu,u8* mem) {\n"
-                    "    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n"
-                    "    dr_native_body_%08X(cpu,mem);\n"
-                    "    if (cpu->resume) return;\n"
-                    "    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu)|1u);\n"
-                    "}\n"
-                    "static void dr_native_body_%08X(DrNativeCpu* cpu,u8* mem) {\n",
-                function->address,function->address,function->address,function->address,
-                function->address,function->address);
-    } else {
-        fprintf(out,"void dr_native_%08X(DrNativeCpu* cpu, u8* mem) {\n",function->address);
-    }
+    fprintf(out,"static void dr_native_body_%08X(DrNativeCpu*,u8*);\n"
+                "void dr_native_%08X(DrNativeCpu* cpu,u8* mem) {\n"
+                "    DrNativeFrame* previous=cpu->frame;\n"
+                "    if(cpu->enter)cpu->enter(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n",
+            function->address,function->address,function->address);
+    if(emission->observe_scope)
+        fprintf(out,"    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n",function->address);
+    fprintf(out,"    dr_native_body_%08X(cpu,mem);\n    cpu->frame=previous;\n",function->address);
+    if(emission->observe_scope)
+        fprintf(out,"    if (cpu->resume) return;\n"
+                    "    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu)|1u);\n",function->address);
+    fprintf(out,"}\nstatic void dr_native_body_%08X(DrNativeCpu* cpu, u8* mem) {\n",function->address);
     fputs("    (void)mem;\n    u32 r[32] = {0}, cr, lr, ctr, xer;\n"
           "    u64 work;\n", out);
     if (regs->floating)
         fputs("    DrNativeFloat f[32]={0};\n    u32 fpscr;\n",out);
     if(saving_thread) {
-        fputs("    unsigned char saved_context;\n    u32 saved_gpr[18];\n",out);
-        if(regs->floating)fputs("    DrNativeFloat saved_fpr[18];\n",out);
+        fputs("    unsigned char saved_context;\n",out);
     }
     emit_reload(out,regs);
+    fprintf(out,"    DrNativeFrame active={.gpr=r,.cr=&cr,.lr=&lr,.ctr=&ctr,.xer=&xer,"
+                ".work=&work,.gpr_mask=0x%08Xu,.fpr_mask=0x%08Xu,",
+            regs->gpr,regs->floating?regs->fpr:0u);
+    fputs(regs->floating?".fpr=f,.fpscr=&fpscr};\n":".fpr=NULL,.fpscr=NULL};\n",out);
+    fputs("    cpu->frame=&active;\n",out);
     emit_fuel_check(out, function->address, regs);
     if(emission->rel_action!=DR_NATIVE_REL_NO_TRANSITION)
         fputs("    const u32 module_header = r[3];\n",out);
@@ -831,6 +854,9 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
     next_relocation=0;
     for (u32 i = 0; i < count; ++i) {
         const PPCInst* in = &instructions[i];
+        registers.remaining_cycles=0;
+        for(u32 j=i;j<count && (j==i || !leaders[j]);++j)
+            registers.remaining_cycles+=dr_ppc_num_cycles(instructions[j].op);
         registers.dirty=flow && flow[i].reached ? flow[i].incoming|flow[i].writes : UINT64_MAX;
         if (leaders[i]) {
             if (leaders[i] & BRANCH_TARGET)
@@ -840,6 +866,8 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
                 cost += dr_ppc_num_cycles(instructions[j].op);
             fprintf(out, "    work += %uu;\n", cost);
         }
+        fprintf(out,"    cpu->instruction_pc=DR_NATIVE_GUEST_PC(0x%08Xu); ++cpu->instructions;\n",in->address);
+        fprintf(out,"    active.remaining_cycles=%uu;\n",registers.remaining_cycles);
         if(emission->timebase_wait && emission->timebase_wait==in->address) {
             emit_publish(out,regs);
             fprintf(out,"    if (!cpu->system) dr_native_fault(cpu, DR_NATIVE_GUEST_PC(0x%08Xu), 0);\n"
@@ -872,16 +900,17 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
         else
             emit_transfer(out,in,edge,emission,regs);
     }
-    fprintf(out, "    dr_native_fault(cpu, DR_NATIVE_GUEST_PC(0x%08Xu), 0);\n",
+    registers.remaining_cycles=0;
+    emit_publish(out,regs);
+    fprintf(out, "    dr_native_miss(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MISS_TARGET);\n",
+             function->address + function->size,
              function->address + function->size);
     if (saving_thread) {
         fputs("dr_native_resume_thread: ;\n"
+              "    cpu->frame=&active;\n"
               "    cpu->resume = NULL;\n"
               "    if (cpu->resume_landed) cpu->resume_landed(cpu);\n",out);
         emit_reload(out,regs);
-        fputs("    for (unsigned reg=14;reg<32;++reg) r[reg]=saved_gpr[reg-14];\n",out);
-        if(regs->floating)
-            fputs("    for (unsigned reg=14;reg<32;++reg) f[reg]=saved_fpr[reg-14];\n",out);
         fprintf(out,"    r[3]=1;\n    goto loc_%08X;\n",emission->thread_save_site+4u);
     }
     fputs("}\n",out);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "backend/native_function_fp.h"
 #include <stdio.h>
+#include <setjmp.h>
 
 void dr_native_80003100(DrNativeCpu*, u8*);
 void dr_native_80003200(DrNativeCpu*, u8*);
@@ -14,6 +15,18 @@ void dr_native_80003B00(DrNativeCpu*, u8*);
 void dr_native_80003E00(DrNativeCpu*, u8*);
 void dr_native_C1003000(DrNativeCpu*, u8*);
 void dr_native_80004100(DrNativeCpu*, u8*);
+
+static jmp_buf rejected_entry;
+static void reject_entry(DrNativeCpu* cpu,u32 pc) {
+    if(pc!=0x80003300u || cpu->instructions || cpu->frame)abort();
+    longjmp(rejected_entry,1);
+}
+static bool native_entry_guard(void) {
+    DrNativeCpu cpu={.deadline=UINT64_MAX,.enter=reject_entry};
+    cpu.gpr[3]=0x13579bdfu;
+    if(setjmp(rejected_entry)==0){dr_native_80003300(&cpu,NULL);return false;}
+    return !cpu.instructions && !cpu.frame && cpu.gpr[3]==0x13579bdfu;
+}
 
 static void service(DrNativeCpu* cpu, u32 pc) {
     unsigned* calls = cpu->host;
@@ -143,6 +156,11 @@ static u32 shorten_deadline_on_read(DrNativeCpu* cpu,u32 address,unsigned bytes)
     DeadlineObservation* state=cpu->host;
     if(address!=0xcc008000u || bytes!=4u || state->reads!=state->services)
         abort();
+    const u64 charged=cpu->work;
+    dr_native_publish_frame(cpu);
+    if(!cpu->frame || cpu->instruction_pc!=0x80003b00u ||
+       cpu->gpr[4]!=2u-state->reads || cpu->instructions!=1u+4u*state->reads)abort();
+    cpu->work=charged;
     if(!state->reads) {
         state->first_work=cpu->work;
         cpu->deadline=cpu->work;
@@ -159,7 +177,7 @@ static bool native_observed_deadline(void) {
     cpu.gpr[3]=0xcc008000u;
     cpu.gpr[4]=2u;
     dr_native_80003B00(&cpu,NULL);
-    return state.reads==2u && state.services==1u && cpu.gpr[5]==2u;
+    return state.reads==2u && state.services==1u && cpu.gpr[5]==2u && cpu.instructions==9u && !cpu.frame;
 }
 
 static void observe_register_merge(DrNativeCpu* cpu,u32 pc) {
@@ -185,16 +203,21 @@ static bool native_register_merge(void) {
 typedef struct {
     void* continuation;
     unsigned saves,resumes;
+    u32 nonvolatile_gpr[18];
+    DrNativeFloat nonvolatile_fpr[18];
 } ResumeProbe;
 
 static void save_probe(DrNativeCpu* cpu,u32 context,u32 pc,void* continuation,const u32* registers) {
     ResumeProbe* probe=cpu->host;
-    if(context!=(u32)-5 || pc!=0x80004108u || !continuation || registers[14]!=0x1234u) {
+    if(context!=(u32)-5 || pc!=0x8000410cu || !continuation || registers[14]!=0x1234u ||
+       cpu->nonvolatile_fpr[0].lane[0]!=1.25 || cpu->nonvolatile_fpr[0].lane[1]!=-2.5) {
         fprintf(stderr,"bad scheduler save: context=%08x pc=%08x r14=%08x\n",context,pc,registers[14]);
         abort();
     }
     ++probe->saves;
     probe->continuation=continuation;
+    memcpy(probe->nonvolatile_gpr,registers+14,sizeof(probe->nonvolatile_gpr));
+    memcpy(probe->nonvolatile_fpr,cpu->nonvolatile_fpr,sizeof(probe->nonvolatile_fpr));
 }
 
 static u32 resume_probe(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
@@ -203,6 +226,12 @@ static u32 resume_probe(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector
         fprintf(stderr,"bad scheduler resume: pc=%08x op=%u saved=%d\n",pc,(unsigned)op,probe->continuation!=NULL);
         abort();
     }
+    if(cpu->nonvolatile_gpr[0]!=0x6789u ||
+       cpu->nonvolatile_fpr[0].lane[0]!=9.5 || cpu->nonvolatile_fpr[0].lane[1]!=17.75)
+        abort();
+    /* ABI 3 reloads the host-owned bank, rather than old C-local snapshots. */
+    memcpy(cpu->nonvolatile_gpr,probe->nonvolatile_gpr,sizeof(probe->nonvolatile_gpr));
+    memcpy(cpu->nonvolatile_fpr,probe->nonvolatile_fpr,sizeof(probe->nonvolatile_fpr));
     cpu->resume=probe->continuation;
     probe->continuation=NULL;
     return 0;
@@ -219,12 +248,16 @@ static bool native_scheduler_resume(void) {
     DrNativeCpu cpu={.deadline=UINT64_MAX,.thread_save=save_probe,.system=resume_probe,
                      .resume_landed=resume_landed_probe,.host=&probe};
     cpu.gpr[3]=(u32)-5;
+    cpu.fpr[1]=(DrNativeFloat){{1.25,-2.5}};
+    cpu.fpr[2]=(DrNativeFloat){{9.5,17.75}};
     dr_native_80004100(&cpu,NULL);
-    return cpu.gpr[3]==0x1234 && cpu.gpr[7]==0 && !cpu.resume &&
+    return cpu.gpr[3]==0x1234 && cpu.gpr[7]==0 &&
+        cpu.fpr[3].lane[0]==1.25 && cpu.fpr[3].lane[1]==-2.5 && !cpu.resume &&
         !probe.continuation && probe.saves==1 && probe.resumes==1;
 }
 
 int main(void) {
+    if(!native_entry_guard())return 43;
     if(!native_scheduler_resume())return 42;
     if (!native_mem1_access() || !native_double_access() || !native_observed_deadline() || !native_register_merge())
         return 1;
@@ -234,7 +267,7 @@ int main(void) {
     DrNativeCpu cpu = {.service = service, .observe_entry = observe_entry, .host = &calls};
     dr_native_80003100(&cpu, ram);
     if (cpu.gpr[3] != 20 || cpu.gpr[4] != 0 || dr_native_read_be(ram+24, 4) != 20 ||
-        calls < 2 || cpu.work < 27) {
+        calls < 2 || cpu.work < 27 || cpu.instructions!=28u || cpu.frame) {
         fprintf(stderr, "native function returned incorrect state or missed its safepoint\n");
         return 1;
     }
