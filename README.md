@@ -53,7 +53,7 @@ Shared PowerPC static-recompiler source package for GameCube/Wii low-level
 recompilation projects. The initial consumers are gcnllr and wiillr.
 
 The package contains instruction decoding, CPU semantics, code analysis and C
-emission, with Gekko and Broadway profiles. Consumers own their machine runtime,
+emission, with Gekko, Broadway and Espresso profiles. Consumers own their machine runtime,
 devices, boot policy and generated-code registration. Existing container readers
 and the `dolrecomp` command-line tool remain available for compatibility.
 
@@ -78,8 +78,8 @@ Consumers can add this source directory with CMake and use the existing
 CPU-state helpers and the consumer runtime ABI are separate integration choices;
 this package does not prescribe a console memory map or device implementation.
 
-The 16-test suite covers decoding, containers, dispatch, floating-point
-semantics and emitted-code compilation/execution. Firmware, games, generated
+The registered CTest suite covers decoding, containers, dispatch, floating-point
+semantics, Espresso consumer-bus routing and emitted-code compilation/execution. Firmware, games, generated
 guest code and native saves are not included.
 
 An experimental, default-off `DOLRECOMP_FP_GUARD_SCOPE=1` definition for generated
@@ -102,6 +102,7 @@ For the general-purpose upstream compiler, use the canonical DolRecomp project.
 
 Public repositories that pin this core as a submodule today:
 
+- [gcnllr](https://github.com/mstan/gcnllr) — Nintendo GameCube
 - [wiillr](https://github.com/mstan/wiillr) — Nintendo Wii
 
 ---
