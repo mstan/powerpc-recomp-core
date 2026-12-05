@@ -138,6 +138,19 @@ target_link_libraries(dolrecomp PRIVATE dr_app)
 
 enable_testing()
 
+# Espresso memory routing is a compiler contract, independent of Wii U retail
+# inputs. GNU generated-C execution needs the same supported compiler family
+# as the existing emitted-code tests; the compiler itself remains portable.
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND AND NOT MSVC)
+    add_executable(test_espresso_emit tests/test_espresso_emit.c)
+    target_link_libraries(test_espresso_emit PRIVATE dr_backend)
+    add_test(NAME espresso_native_address_space COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_espresso.py" "$<TARGET_FILE:test_espresso_emit>"
+        "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/espresso-test")
+endif()
+
 add_executable(test_broadway_compiler tests/test_broadway.c)
 target_link_libraries(test_broadway_compiler PRIVATE dr_cpu)
 add_test(NAME broadway_spr_compiler COMMAND test_broadway_compiler)
