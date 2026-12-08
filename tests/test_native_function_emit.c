@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     const u32 scheduler=0x80004100, resume_dispatch=0x80004140;
     const u32 fpu_context=0x80004200;
     const u32 fallthrough=0x80004300;
-    const u32 lean_caller=0x80005100, lean_fpu=0x80005200;
+    const u32 lean_caller=0x80005100, lean_fpu=0x80005200, lean_quant=0x80005300;
     DrNativeSymbol entries[] = {
         {caller, 32, DR_NATIVE_FUNCTION, 0},
         {callee, 8, DR_NATIVE_FUNCTION, 0},
@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
         {fallthrough, 4, DR_NATIVE_FUNCTION, 0},
         {lean_caller, 32, DR_NATIVE_FUNCTION, 0},
         {lean_fpu, 24, DR_NATIVE_FUNCTION, 0},
+        {lean_quant, 12, DR_NATIVE_FUNCTION, 0},
     };
     /* Production symbol ingestion sorts the lookup index. Keep fixture IDs
      * stable while giving its binary searches that same contract. */
@@ -186,6 +187,14 @@ int main(int argc, char** argv) {
         lean_fpu_code[i] = ppc_decode(fpu_context_code[i].raw, lean_fpu + i*4u);
     emitted=emitted && dr_emit_native_function(out,&symbols,&entries[20],lean_caller_code,&lean) &&
         dr_emit_native_function(out,&symbols,&entries[21],lean_fpu_code,&lean);
+    /* A reserved quantization type takes the interpreter's exception path
+     * with complete published state, also without per-instruction state. */
+    const PPCInst lean_quant_code[]={
+        ppc_decode(0x38800009,lean_quant),           /* li r4,9 */
+        ppc_decode(0xe0431004,lean_quant+4u),        /* psq_l f2,4(r3),0,1 */
+        ppc_decode(0x4e800020,lean_quant+8u),
+    };
+    emitted=emitted && dr_emit_native_function(out,&symbols,&entries[22],lean_quant_code,&lean);
     const PPCInst relocated_code[]={ppc_decode(0x38600000,relocated),
         ppc_decode(0x48000001,relocated+4u),ppc_decode(0x4e800020,relocated+8u)};
     const DrNativeRelocation relocations[]={

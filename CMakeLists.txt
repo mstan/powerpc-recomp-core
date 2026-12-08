@@ -268,6 +268,15 @@ if(NOT WIN32)
     target_link_libraries(test_native_function_execute PRIVATE m)
 endif()
 add_test(NAME native_function_execute COMMAND test_native_function_execute)
+# The same bodies with their mapped stack-span copies compiled in.
+add_executable(test_native_function_execute_spans tests/test_native_function_execute.c
+    ${DR_NATIVE_TEST_SOURCE} src/backend/native_function_memory.c)
+target_include_directories(test_native_function_execute_spans PRIVATE ${DOLRECOMP_SRC})
+target_compile_definitions(test_native_function_execute_spans PRIVATE DR_NATIVE_STACK_SPANS=1)
+if(NOT WIN32)
+    target_link_libraries(test_native_function_execute_spans PRIVATE m)
+endif()
+add_test(NAME native_function_execute_spans COMMAND test_native_function_execute_spans)
 
 # Compile the consumer-supplied interpreter interface with the existing CPU
 # helpers, and exercise normal retirement, observed memory and guest traps.

@@ -19,7 +19,7 @@
 #define DR_NATIVE_UNLIKELY(x) (x)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 6u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 7u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -141,7 +141,20 @@ struct DrNativeCpu {
     /* Optional live MSR. When set, FP availability is read here instead of
      * through a DR_NATIVE_MSR_READ system call. */
     const u32* msr;
+    /* ABI 7. Optional entry filter. When set, a body calls `enter` only if
+     * the bit for its 4 KiB page, (canonical pc - enter_base) >> 12, is set;
+     * pages at or beyond enter_page_count always call it. A host can then
+     * check only the pages whose live code differs from its catalog body. */
+    const u32* enter_pages;
+    u32 enter_base, enter_page_count;
 };
+
+static inline bool dr_native_enter_selected(const DrNativeCpu* cpu,u32 pc) {
+    const u32* pages=cpu->enter_pages;
+    if(!pages)return true;
+    const u32 page=((pc&~0x40000000u)-cpu->enter_base)>>12;
+    return page>=cpu->enter_page_count || ((pages[page>>5]>>(page&31u))&1u)!=0;
+}
 
 static inline void dr_native_publish_frame(DrNativeCpu* cpu) {
     const DrNativeFrame* f=cpu->frame;
