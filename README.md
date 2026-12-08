@@ -38,6 +38,29 @@ lazy-FPU trap; integer-only functions do not require FP enabled. Hosts without
 a system callback model a permanently enabled FPU. The register layout is
 unchanged; consumers must reject ABI 4 generated sources to avoid stale guards.
 
+ABI 6 adds call-return continuation entries and native FP-unavailable
+delivery. Every catalog entry names a `DrNativeContinuations` set: the canonical
+address after each guest call (except in functions with entry/scope observers or
+REL transitions) and a `run` that enters the body there with complete published
+state; set `continue_pc` to the point before calling it. A host resumes a
+thread, an exception return or a frame wait at the nearest such point instead of
+interpreting the rest of the caller. An unavailable FP instruction now publishes
+complete state with its block suffix unexecuted and calls `fp_unavailable`; a
+host that runs the guest's own FP-unavailable handler and returns true resumes
+the body there. Without it, or when it returns false, the body misses with
+`DR_NATIVE_MISS_FP_STATE` as before.
+
+`--no-instruction-state` (function-native and function-native-rel) omits the
+ABI 4 per-instruction bookkeeping: no `instruction_pc`/`instructions` updates,
+no `DrNativeFrame` of C locals and no wrapper frame save. Such bodies publish
+complete state, `instruction_pc` and the unexecuted block cycles (`unretired`)
+before every system operation, storage effect and FP-unavailable path, so a miss
+from those sites still continues exactly; `dr_native_publish_frame` then only
+retires `unretired`. Host memory callbacks get no frame and must not leave the
+native stack. The DOL catalog exports `dr_native_instruction_state` and the
+CMake manifests record `DR_NATIVE_INSTRUCTION_STATE` /
+`DR_NATIVE_REL_INSTRUCTION_STATES` so a host can verify the selection.
+
 The shared interpreter instruction bodies are in
 `include/powerpc/interpreter.inc`, moved from gc-wii-core. Native dispatchers
 use these after a compiled-code miss and count the work they actually execute.

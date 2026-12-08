@@ -116,8 +116,10 @@ static bool emit_rel(const RelEmission* data,const DrNativeSymbols* symbols,cons
     size_t next=0,functions=0,total_targets=0;
     if(ok) {
         fprintf(manifest,"list(APPEND DR_NATIVE_REL_MODULES %u)\n"
-                         "list(APPEND DR_NATIVE_REL_ABIS %u)\nlist(APPEND DR_NATIVE_REL_SOURCES\n"
-                         "    \"${CMAKE_CURRENT_LIST_DIR}/native_rel_catalog.c\"\n",id,DR_NATIVE_FUNCTION_ABI_VERSION);
+                         "list(APPEND DR_NATIVE_REL_ABIS %u)\n"
+                         "list(APPEND DR_NATIVE_REL_INSTRUCTION_STATES %s)\nlist(APPEND DR_NATIVE_REL_SOURCES\n"
+                         "    \"${CMAKE_CURRENT_LIST_DIR}/native_rel_catalog.c\"\n",id,DR_NATIVE_FUNCTION_ABI_VERSION,
+                dr_native_lean_bodies ? "OFF" : "ON");
         fprintf(catalog,"#include \"backend/native_function_abi.h\"\n\nu32 dr_native_rel_bias_%u;\n",id);
         emit_rel_words(catalog,data);
     }
@@ -138,10 +140,12 @@ static bool emit_rel(const RelEmission* data,const DrNativeSymbols* symbols,cons
         for(u32 address=fn->address+4u;address<end;address+=4u)
             if(data->possible_targets[(address-text->address)/4u])targets[target_count++]=address;
         const DrNativeEmission emission={.local_targets=targets,.target_count=target_count,
-            .relocations=data->operands+first,.relocation_count=next-first,.checked_memory=true};
+            .relocations=data->operands+first,.relocation_count=next-first,.checked_memory=true,
+            .lean=dr_native_lean_bodies};
         ok=dr_emit_native_function_bytes(shard,symbols,fn,text->data+(fn->address-text->address),&emission);
         if(!ok)fprintf(stderr,"REL %u could not emit function %08X\n",id,fn->address);
-        fprintf(catalog,"extern void dr_native_%08X(DrNativeCpu*,u8*);\n",fn->address);
+        fprintf(catalog,"extern void dr_native_%08X(DrNativeCpu*,u8*);\n"
+                        "extern const DrNativeContinuations dr_native_continuations_%08X;\n",fn->address,fn->address);
         shard_words+=fn->size/4u;
         total_targets+=target_count;
         ++functions;
@@ -151,7 +155,8 @@ static bool emit_rel(const RelEmission* data,const DrNativeSymbols* symbols,cons
         for(size_t i=0;i<symbols->count;++i) {
             const DrNativeSymbol* fn=symbols->entries+i;
             if(fn->kind==DR_NATIVE_FUNCTION)
-                fprintf(catalog,"    {0x%08Xu,dr_native_%08X,%uu,0},\n",fn->address,fn->address,fn->size);
+                fprintf(catalog,"    {0x%08Xu,dr_native_%08X,%uu,0,&dr_native_continuations_%08X},\n",
+                        fn->address,fn->address,fn->size,fn->address);
         }
         fprintf(catalog,"};\nconst DrNativeRelCode dr_native_rel_code_%u = {\n"
                         "    .module_id=%uu,.section=%uu,.canonical=0x%08Xu,.size=%uu,\n"
@@ -173,8 +178,9 @@ static bool emit_rel(const RelEmission* data,const DrNativeSymbols* symbols,cons
 }
 
 int dr_native_function_rel_main(int argc,char** argv) {
+    if(!dr_native_take_options(&argc,argv))return 1;
     if(argc!=6 && argc!=7) {
-        fprintf(stderr,"usage: %s function-native-rel REL DTK_SYMBOLS OUTPUT_DIRECTORY"
+        fprintf(stderr,"usage: %s function-native-rel [--no-instruction-state] REL DTK_SYMBOLS OUTPUT_DIRECTORY"
                        " CANONICAL_FILE_BASE [DOL_SYMBOLS]\n",argv[0]);
         return 1;
     }

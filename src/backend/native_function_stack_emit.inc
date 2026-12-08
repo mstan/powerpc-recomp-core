@@ -51,9 +51,11 @@ static void emit_stack_instructions(FILE* out,const PPCInst* instructions,u32 st
                                     bool checked,const NativeRegisters* regs) {
     u32 remaining=regs->remaining_cycles;
     for(u32 i=start;i<after;++i) {
-        if(i!=start)fputs("    ++cpu->instructions;\n",out);
-        fprintf(out,"    cpu->instruction_pc=DR_NATIVE_GUEST_PC(0x%08Xu); active.remaining_cycles=%uu;\n",
-                instructions[i].address,remaining);
+        if(!regs->lean) {
+            if(i!=start)fputs("    ++cpu->instructions;\n",out);
+            fprintf(out,"    cpu->instruction_pc=DR_NATIVE_GUEST_PC(0x%08Xu); active.remaining_cycles=%uu;\n",
+                    instructions[i].address,remaining);
+        }
         emit_body(out,instructions+i,checked,regs,NULL);
         remaining-=dr_ppc_num_cycles(instructions[i].op);
     }
@@ -94,7 +96,7 @@ static u32 emit_stack_span(FILE* out,const PPCInst* instructions,const u8* leade
     /* Admission can publish a stack write. If this mixed group needs the
      * FPU, reject the group before that observation when it is unavailable. */
     for(u32 i=start;i<after;++i)if(native_fp_op(instructions[i].op)) {
-        emit_fp_check(out,first);
+        emit_fp_check(out,first,regs);
         break;
     }
     fprintf(out,"#if defined(DR_NATIVE_STACK_SPANS) && DR_NATIVE_STACK_SPANS\n"

@@ -27,6 +27,8 @@ typedef struct {
     u32 thp_call_site;
     u8 thp_length_register;
     u8 wait_target_register;
+    /* Omit per-instruction continuation state (ABI 4 bookkeeping). */
+    bool lean;
 } DrNativeEmission;
 
 /* Emit one host function. The caller writes the ABI include and supplies

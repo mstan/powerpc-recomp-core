@@ -225,6 +225,26 @@ static size_t lower_target(const u32* targets, size_t count, u32 address) {
     return first;
 }
 
+bool dr_native_lean_bodies;
+
+/* Remove the generator-wide options before the positional hook arguments. */
+bool dr_native_take_options(int* argc,char** argv) {
+    int kept=2;
+    for(int i=2;i<*argc;++i) {
+        if(!strcmp(argv[i],"--no-instruction-state")) {
+            dr_native_lean_bodies=true;
+            continue;
+        }
+        if(!strncmp(argv[i],"--",2)) {
+            fprintf(stderr,"unknown native generator option '%s'\n",argv[i]);
+            return false;
+        }
+        argv[kept++]=argv[i];
+    }
+    *argc=kept;
+    return true;
+}
+
 FILE* dr_native_open_output(const char* directory, const char* name) {
     char path[4096];
     if (snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path))
@@ -260,6 +280,7 @@ static bool emit_function(FILE* out, const DOLFile* dol, const DrNativeSymbols* 
         .thp_call_site=hooks->thp_call_site,
         .thp_length_register=hooks->thp_length_register,
         .wait_target_register=hooks->wait_target_register,
+        .lean=dr_native_lean_bodies,
     };
     return dr_emit_native_function_bytes(out,symbols,symbol,code,&emission);
 }
@@ -307,7 +328,8 @@ static bool emit_dol(const DOLFile* dol, const DrNativeSymbols* symbols, const c
         fputs("set(DR_NATIVE_SOURCES\n    \"${CMAKE_CURRENT_LIST_DIR}/native_catalog.c\"\n", manifest);
         fputs("#include \"backend/native_function_abi.h\"\n\n", catalog);
         fprintf(catalog, "const u32 dr_native_dol_observed_entry = 0x%08Xu;\n", hooks->observed);
-        fprintf(catalog, "const u32 dr_native_thread_load_rfi = 0x%08Xu;\n\n", hooks->thread_rfi);
+        fprintf(catalog, "const u32 dr_native_thread_load_rfi = 0x%08Xu;\n", hooks->thread_rfi);
+        fprintf(catalog, "const u8 dr_native_instruction_state = %u;\n\n", dr_native_lean_bodies ? 0u : 1u);
     }
     for (size_t i = 0; ok && i < symbols->count; ++i) {
         const DrNativeSymbol* symbol = &symbols->entries[i];
@@ -336,7 +358,9 @@ static bool emit_dol(const DOLFile* dol, const DrNativeSymbols* symbols, const c
             fputc('\n', shard);
             shard_words = 0;
         }
-        fprintf(catalog, "extern void dr_native_%08X(DrNativeCpu*, u8*);\n", symbol->address);
+        fprintf(catalog, "extern void dr_native_%08X(DrNativeCpu*, u8*);\n"
+                         "extern const DrNativeContinuations dr_native_continuations_%08X;\n",
+                symbol->address, symbol->address);
         if(hooks->thp_call_site>=symbol->address &&
            hooks->thp_call_site-symbol->address<symbol->size)
             thp_shard=shard_count-1u;
@@ -349,14 +373,16 @@ static bool emit_dol(const DOLFile* dol, const DrNativeSymbols* symbols, const c
         for (size_t i = 0; i < symbols->count; ++i) {
             const DrNativeSymbol* symbol = &symbols->entries[i];
             if (symbol->kind == DR_NATIVE_FUNCTION)
-                fprintf(catalog, "    {0x%08Xu, dr_native_%08X, %uu, 0x%016llXull},\n", symbol->address, symbol->address,
-                        symbol->size,(unsigned long long)code_digest(dol_code(dol,symbol),symbol->size));
+                fprintf(catalog, "    {0x%08Xu, dr_native_%08X, %uu, 0x%016llXull, &dr_native_continuations_%08X},\n",
+                        symbol->address, symbol->address, symbol->size,
+                        (unsigned long long)code_digest(dol_code(dol,symbol),symbol->size), symbol->address);
         }
         fprintf(catalog, "};\nconst size_t dr_native_dol_count = %zu;\n"
                 "const u32 dr_native_dol_entry = 0x%08Xu;\n", functions, entry->address);
         write_code_identity(catalog, dol);
         fputs(")\n", manifest);
         fprintf(manifest,"set(DR_NATIVE_FUNCTION_ABI %u)\n",DR_NATIVE_FUNCTION_ABI_VERSION);
+        fprintf(manifest,"set(DR_NATIVE_INSTRUCTION_STATE %s)\n",dr_native_lean_bodies ? "OFF" : "ON");
         if(hooks->thp_call_site)
             fprintf(manifest,"set(DR_NATIVE_THP_SOURCE \"${CMAKE_CURRENT_LIST_DIR}/native_%04u.c\")\n",thp_shard);
     }
@@ -393,9 +419,11 @@ static bool parse_digest(const char* input,u64* result) {
 }
 
 int dr_native_function_main(int argc, char** argv) {
+    if (!dr_native_take_options(&argc,argv))
+        return 1;
     if (argc!=5 && argc!=6 && argc!=8 && argc!=11 && argc!=13 && argc!=14 && argc!=15 && argc!=18) {
         fprintf(stderr,"usage: %s function-native DOL DTK_SYMBOLS OUTPUT_DIRECTORY"
-                       " [OBSERVED_ENTRY [REL_LINK REL_UNLINK [WAIT_ENTRY WAIT_DIGEST CLOCK_DIGEST [THREAD_SAVE THREAD_RFI [DISPLAY_ENTRY [OVERLAY_ENTRY [THP_CALL_SITE THP_TARGET THP_LENGTH_GPR]]]]]]]\n",argv[0]);
+                       " [--no-instruction-state] [OBSERVED_ENTRY [REL_LINK REL_UNLINK [WAIT_ENTRY WAIT_DIGEST CLOCK_DIGEST [THREAD_SAVE THREAD_RFI [DISPLAY_ENTRY [OVERLAY_ENTRY [THP_CALL_SITE THP_TARGET THP_LENGTH_GPR]]]]]]]\n",argv[0]);
         return 1;
     }
     NativeHooks hooks={0};

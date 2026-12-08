@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
     const u32 scheduler=0x80004100, resume_dispatch=0x80004140;
     const u32 fpu_context=0x80004200;
     const u32 fallthrough=0x80004300;
+    const u32 lean_caller=0x80005100, lean_fpu=0x80005200;
     DrNativeSymbol entries[] = {
         {caller, 32, DR_NATIVE_FUNCTION, 0},
         {callee, 8, DR_NATIVE_FUNCTION, 0},
@@ -48,6 +49,8 @@ int main(int argc, char** argv) {
         {resume_dispatch, 12, DR_NATIVE_FUNCTION, 0},
         {fpu_context, 24, DR_NATIVE_FUNCTION, 0},
         {fallthrough, 4, DR_NATIVE_FUNCTION, 0},
+        {lean_caller, 32, DR_NATIVE_FUNCTION, 0},
+        {lean_fpu, 24, DR_NATIVE_FUNCTION, 0},
     };
     /* Production symbol ingestion sorts the lookup index. Keep fixture IDs
      * stable while giving its binary searches that same contract. */
@@ -171,6 +174,18 @@ int main(int argc, char** argv) {
     emitted=emitted && dr_emit_native_function(out,&symbols,&entries[18],fpu_context_code,&plain);
     const PPCInst fallthrough_code=ppc_decode(0x38630001,fallthrough);
     emitted=emitted && dr_emit_native_function(out,&symbols,&entries[19],&fallthrough_code,&plain);
+    /* The same caller and FPU context without per-instruction state. */
+    const DrNativeEmission lean={.lean=true};
+    u32 lean_words[8];
+    memcpy(lean_words,words,sizeof(lean_words));
+    lean_words[2]=0x48000001u | ((callee-(lean_caller+8u))&0x03fffffcu);
+    PPCInst lean_caller_code[8], lean_fpu_code[6];
+    for (unsigned i = 0; i < 8; ++i)
+        lean_caller_code[i] = ppc_decode(lean_words[i], lean_caller + i*4u);
+    for (unsigned i = 0; i < 6; ++i)
+        lean_fpu_code[i] = ppc_decode(fpu_context_code[i].raw, lean_fpu + i*4u);
+    emitted=emitted && dr_emit_native_function(out,&symbols,&entries[20],lean_caller_code,&lean) &&
+        dr_emit_native_function(out,&symbols,&entries[21],lean_fpu_code,&lean);
     const PPCInst relocated_code[]={ppc_decode(0x38600000,relocated),
         ppc_decode(0x48000001,relocated+4u),ppc_decode(0x4e800020,relocated+8u)};
     const DrNativeRelocation relocations[]={
