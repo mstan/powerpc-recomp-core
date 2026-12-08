@@ -16,6 +16,15 @@ _Static_assert(NativeControlBase + 5 <= 64, "Native register effect mask too nar
 #define NATIVE_FPSCR (NATIVE_CR << 4)
 #define NATIVE_GPR_MASK ((UINT64_C(1) << NativeFprBase) - 1u)
 
+/* FP-availability sites of one body. A site inside the optional stack-span
+ * copy exists only when DR_NATIVE_STACK_SPANS is enabled, and so does its
+ * return case. */
+typedef struct {
+    u32 count, capacity;
+    bool spans, failed;
+    bool* conditional;
+} NativeFpSites;
+
 typedef struct {
     u32 gpr, fpr;
     bool floating, saving_thread;
@@ -25,6 +34,9 @@ typedef struct {
     bool lean;
     u64 dirty;
     u32 remaining_cycles;
+    /* Each FP-availability site returns from the body's one shared
+     * FP-unavailable block through its own label. */
+    NativeFpSites* fp_sites;
 } NativeRegisters;
 
 /* Publish referenced registers at caller/service boundaries, including the
@@ -135,22 +147,52 @@ static void emit_reload(FILE* out, const NativeRegisters* regs);
  * published. The host may deliver the guest's own FP-unavailable exception
  * natively; its handler returns here, so the body reloads and continues.
  * Otherwise the interpreter takes the trap. Pure function hosts without a
- * system callback model an always-enabled FPU. */
+ * system callback model an always-enabled FPU.
+ *
+ * The publish, delivery and reload are one block per body (emit_fp_block):
+ * a site records its pc, block-suffix cycles and return label. Every site is
+ * at the body's top block level, so no block-scoped local is live across the
+ * jump; the published and reloaded state is the same as a per-site copy. */
 static void emit_fp_check(FILE* out,const PPCInst* in,const NativeRegisters* regs) {
-    fprintf(out,"    /* native-fpu */ if (!fp_ready) { if (cpu->msr) fp_ready=(*cpu->msr&0x2000u)!=0; else { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; } if (DR_NATIVE_UNLIKELY(!fp_ready)) {\n",
-            in->address);
+    NativeFpSites* sites=regs->fp_sites;
+    if(sites->count==sites->capacity) {
+        const u32 capacity=sites->capacity ? sites->capacity*2u : 16u;
+        bool* grown=realloc(sites->conditional,capacity*sizeof(*grown));
+        if(!grown) {
+            sites->failed=true;
+            return;
+        }
+        sites->conditional=grown;
+        sites->capacity=capacity;
+    }
+    sites->conditional[sites->count]=sites->spans;
+    const u32 site=sites->count++;
+    fprintf(out,"    /* native-fpu */ if (!fp_ready) { if (cpu->msr) fp_ready=(*cpu->msr&0x2000u)!=0; else { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; } if (DR_NATIVE_UNLIKELY(!fp_ready)) {"
+                " fp_pc=DR_NATIVE_GUEST_PC(0x%08Xu); fp_cycles=%uu; fp_site=%uu; goto dr_native_fp_unavailable; dr_native_fp_return_%u: ; } }\n",
+            in->address,in->address,regs->remaining_cycles,site,site);
+}
+
+static void emit_fp_block(FILE* out,const NativeRegisters* regs,const NativeFpSites* sites) {
+    if(!sites->count)
+        return;
+    fputs("dr_native_fp_unavailable: ;\n",out);
     emit_register_copy(out,regs->gpr,"cpu->gpr","r");
     fputs("    cpu->cr=cr; cpu->lr=lr; cpu->ctr=ctr; cpu->xer=xer;\n",out);
     if(regs->floating) {
         emit_register_copy(out,regs->fpr,"cpu->fpr","f");
         fputs("    cpu->fpscr=fpscr;\n",out);
     }
-    fprintf(out,"    cpu->work=work-%uu; cpu->unretired=0u;\n",regs->remaining_cycles);
-    fprintf(out,"    if (!cpu->fp_unavailable || !cpu->fp_unavailable(cpu,DR_NATIVE_GUEST_PC(0x%08Xu))) {%s dr_native_miss(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MISS_FP_STATE); }\n",
-            in->address,regs->lean ? "" : " --cpu->instructions;",in->address,in->address);
+    fputs("    cpu->work=work-fp_cycles; cpu->unretired=0u;\n",out);
+    fprintf(out,"    if (!cpu->fp_unavailable || !cpu->fp_unavailable(cpu,fp_pc)) {%s dr_native_miss(cpu,fp_pc,fp_pc,DR_NATIVE_MISS_FP_STATE); }\n",
+            regs->lean ? "" : " --cpu->instructions;");
     emit_resume_check(out,regs);
     emit_reload(out,regs);
-    fprintf(out,"    work += %uu; fp_ready=true; } }\n",regs->remaining_cycles);
+    fputs("    work += fp_cycles; fp_ready=true;\n    switch (fp_site) {\n",out);
+    for(u32 i=0;i<sites->count;++i)
+        fprintf(out,"%s    case %uu: goto dr_native_fp_return_%u;\n%s",
+                sites->conditional[i] ? "#if defined(DR_NATIVE_STACK_SPANS) && DR_NATIVE_STACK_SPANS\n" : "",
+                i,i,sites->conditional[i] ? "#endif\n" : "");
+    fputs("    default: dr_native_fault(cpu,fp_pc,fp_site);\n    }\n",out);
 }
 
 /* Lean bodies publish complete state before a host operation that can leave
@@ -830,7 +872,8 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
         }
         leaders[offset/4u] |= BLOCK_START | BRANCH_TARGET;
     }
-    NativeRegisters registers={.lean=emission->lean};
+    NativeFpSites fp_sites={0};
+    NativeRegisters registers={.lean=emission->lean,.fp_sites=&fp_sites};
     const NativeRegisters* regs=&registers;
     /* A guest call returns with complete published state. Its return point
      * is a native continuation entry unless the function has entry or exit
@@ -909,7 +952,8 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
                 "void dr_native_%08X(DrNativeCpu* cpu,u8* mem) {\n",function->address,function->address);
     if(!registers.lean)
         fputs("    DrNativeFrame* previous=cpu->frame;\n",out);
-    fprintf(out,"    if(cpu->enter)cpu->enter(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n",function->address);
+    fprintf(out,"    if(DR_NATIVE_UNLIKELY(cpu->enter!=NULL) && dr_native_enter_selected(cpu,DR_NATIVE_GUEST_PC(0x%08Xu)))"
+                "cpu->enter(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n",function->address,function->address);
     if(emission->observe_scope)
         fprintf(out,"    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu));\n",function->address);
     fprintf(out,"    dr_native_body_%08X(cpu,mem);\n",function->address);
@@ -920,7 +964,8 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
                     "    if(cpu->observe_entry)cpu->observe_entry(cpu,DR_NATIVE_GUEST_PC(0x%08Xu)|1u);\n",function->address);
     fprintf(out,"}\nstatic void dr_native_body_%08X(DrNativeCpu* cpu, u8* mem) {\n",function->address);
     fputs("    (void)mem;\n    u32 r[32] = {0}, cr, lr, ctr, xer;\n"
-          "    u64 work;\n    bool fp_ready=false; (void)fp_ready;\n", out);
+          "    u64 work;\n    bool fp_ready=false; (void)fp_ready;\n"
+          "    u32 fp_pc=0, fp_cycles=0, fp_site=0; (void)fp_pc; (void)fp_cycles; (void)fp_site;\n", out);
     if (regs->floating)
         fputs("    DrNativeFloat f[32]={0};\n    u32 fpscr;\n",out);
     if(saving_thread) {
@@ -1011,6 +1056,7 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
     fprintf(out, "    dr_native_miss(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MISS_TARGET);\n",
              function->address + function->size,
              function->address + function->size);
+    emit_fp_block(out,regs,&fp_sites);
     if (saving_thread) {
         fputs("dr_native_resume_thread: ;\n",out);
         if(!registers.lean)
@@ -1041,7 +1087,8 @@ bool dr_emit_native_function(FILE* out, const DrNativeSymbols* symbols,
     free(points);
     free(flow);
     free(leaders);
-    return !ferror(out);
+    free(fp_sites.conditional);
+    return !fp_sites.failed && !ferror(out);
 }
 
 bool dr_emit_native_function_bytes(FILE* out,const DrNativeSymbols* symbols,

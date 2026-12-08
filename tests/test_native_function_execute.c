@@ -19,6 +19,7 @@ void dr_native_80004200(DrNativeCpu*, u8*);
 void dr_native_80004300(DrNativeCpu*, u8*);
 void dr_native_80005100(DrNativeCpu*, u8*);
 void dr_native_80005200(DrNativeCpu*, u8*);
+void dr_native_80005300(DrNativeCpu*, u8*);
 extern const DrNativeContinuations dr_native_continuations_80003100;
 extern const DrNativeContinuations dr_native_continuations_80003200;
 extern const DrNativeContinuations dr_native_continuations_80005100;
@@ -415,7 +416,56 @@ static bool native_fpu_delivery(void) {
     return true;
 }
 
+typedef struct {unsigned misses;u32 site;DrNativeMiss reason;jmp_buf exit;} QuantMiss;
+static void quant_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    QuantMiss* probe=cpu->host;(void)target;
+    ++probe->misses;probe->site=site;probe->reason=reason;
+    longjmp(probe->exit,1);
+}
+static bool native_lean_quant_fault(void) {
+    static QuantMiss probe;static DrNativeCpu cpu;static u32 msr=0x2000u;
+    static const u32 gqr[8]={0,0x00010000u}; /* load type 1 is reserved */
+    static u8 ram[16];
+    cpu=(DrNativeCpu){.deadline=UINT64_MAX,.fallback=quant_miss,.host=&probe,.msr=&msr,.gqr=gqr};
+    cpu.fpr[2]=(DrNativeFloat){{3.0,4.0}};
+    if(setjmp(probe.exit)==0) {
+        dr_native_80005300(&cpu,ram);
+        return false;
+    }
+    return probe.misses==1u && probe.site==0x80005304u && probe.reason==DR_NATIVE_MISS_INSTRUCTION &&
+           cpu.gpr[4]==9u && cpu.fpr[2].lane[0]==3.0 && cpu.fpr[2].lane[1]==4.0 && !cpu.instructions;
+}
+
+static unsigned caller_enters,callee_enters;
+static void count_enter(DrNativeCpu* cpu,u32 pc) {
+    (void)cpu;
+    if(pc==0x80005100u)++caller_enters;
+    else if(pc==0x80003200u)++callee_enters;
+    else abort();
+}
+static bool native_enter_filter(void) {
+    static const struct {u32 pages,count;unsigned caller,callee;} cases[]={
+        {0u,32u,0u,0u},          /* neither page selected */
+        {1u<<5,32u,1u,0u},       /* only the caller's page */
+        {1u<<3,32u,0u,4u},       /* only the callee's page */
+        {1u<<3,4u,1u,4u},        /* the caller's page is past the filter */
+    };
+    for(unsigned i=0;i<=sizeof(cases)/sizeof(*cases);++i) {
+        u8 ram[64]={0};
+        u32 pages=i<4u ? cases[i].pages : 0u;
+        DrNativeCpu cpu={.deadline=UINT64_MAX,.enter=count_enter,.enter_base=0x80000000u};
+        if(i<4u){cpu.enter_pages=&pages;cpu.enter_page_count=cases[i].count;}
+        caller_enters=callee_enters=0;
+        dr_native_80005100(&cpu,ram);
+        const unsigned caller=i<4u ? cases[i].caller : 1u,callee=i<4u ? cases[i].callee : 4u;
+        if(cpu.gpr[3]!=20u || caller_enters!=caller || callee_enters!=callee)return false;
+    }
+    return true;
+}
+
 int main(void) {
+    if(!native_lean_quant_fault())return 50;
+    if(!native_enter_filter())return 49;
     if(!native_continuation())return 48;
     if(!native_lean_body())return 47;
     if(!native_fpu_delivery())return 46;

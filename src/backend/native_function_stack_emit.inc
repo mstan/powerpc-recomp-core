@@ -102,7 +102,9 @@ static u32 emit_stack_span(FILE* out,const PPCInst* instructions,const u8* leade
     fprintf(out,"#if defined(DR_NATIVE_STACK_SPANS) && DR_NATIVE_STACK_SPANS\n"
                 "    if(dr_native_stack_span(cpu,mem,r[1],%d,%d,%s)) {\n",
             span.first,span.limit,span.writing ? "true" : "false");
+    regs->fp_sites->spans=true;
     emit_stack_instructions(out,instructions,start,after,false,regs);
+    regs->fp_sites->spans=false;
     fputs("    } else\n#endif\n    {\n",out);
     emit_stack_instructions(out,instructions,start,after,true,regs);
     fputs("    }\n",out);

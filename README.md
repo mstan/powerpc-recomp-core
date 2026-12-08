@@ -51,6 +51,13 @@ the body there. Without it, or when it returns false, the body misses with
 `DR_NATIVE_MISS_FP_STATE` as before. A host that sets `msr` to its live MSR
 lets the availability check read it directly instead of calling `system`.
 
+ABI 7 adds an optional entry filter. With `enter_pages` set, a body calls
+`enter` only when the bit for its 4 KiB page (canonical pc minus `enter_base`,
+shifted right by 12) is set, or when the page is at or beyond
+`enter_page_count`. A host whose live code differs from the catalog in a few
+pages checks only those entries; without `enter_pages` every entry calls
+`enter` as before.
+
 `--no-instruction-state` (function-native and function-native-rel) omits the
 ABI 4 per-instruction bookkeeping: no `instruction_pc`/`instructions` updates,
 no `DrNativeFrame` of C locals and no wrapper frame save. Such bodies publish
