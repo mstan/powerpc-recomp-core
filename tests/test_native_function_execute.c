@@ -393,7 +393,9 @@ static bool native_fpu_delivery(void) {
     static FpuDelivery probe;static DrNativeCpu cpu;
     for(unsigned lean=0;lean<2;++lean) {
         memset(&probe,0,sizeof(probe));
-        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=delivery_system,.fp_unavailable=deliver_fpu,.host=&probe};
+        /* The lean pass reads FP availability from the live MSR, not a call. */
+        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=delivery_system,.fp_unavailable=deliver_fpu,.host=&probe,
+                          .msr=lean ? &probe.msr : NULL};
         cpu.fpr[1]=(DrNativeFloat){{1.25,-2.5}};
         if(lean)dr_native_80005200(&cpu,NULL);else dr_native_80004200(&cpu,NULL);
         if(probe.deliveries!=2u || probe.misses || cpu.gpr[4]!=8u ||

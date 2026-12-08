@@ -137,7 +137,7 @@ static void emit_reload(FILE* out, const NativeRegisters* regs);
  * Otherwise the interpreter takes the trap. Pure function hosts without a
  * system callback model an always-enabled FPU. */
 static void emit_fp_check(FILE* out,const PPCInst* in,const NativeRegisters* regs) {
-    fprintf(out,"    /* native-fpu */ if (!fp_ready) { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; if (DR_NATIVE_UNLIKELY(!fp_ready)) {\n",
+    fprintf(out,"    /* native-fpu */ if (!fp_ready) { if (cpu->msr) fp_ready=(*cpu->msr&0x2000u)!=0; else { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; } if (DR_NATIVE_UNLIKELY(!fp_ready)) {\n",
             in->address);
     emit_register_copy(out,regs->gpr,"cpu->gpr","r");
     fputs("    cpu->cr=cr; cpu->lr=lr; cpu->ctr=ctr; cpu->xer=xer;\n",out);

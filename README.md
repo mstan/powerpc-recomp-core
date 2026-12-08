@@ -48,7 +48,8 @@ interpreting the rest of the caller. An unavailable FP instruction now publishes
 complete state with its block suffix unexecuted and calls `fp_unavailable`; a
 host that runs the guest's own FP-unavailable handler and returns true resumes
 the body there. Without it, or when it returns false, the body misses with
-`DR_NATIVE_MISS_FP_STATE` as before.
+`DR_NATIVE_MISS_FP_STATE` as before. A host that sets `msr` to its live MSR
+lets the availability check read it directly instead of calling `system`.
 
 `--no-instruction-state` (function-native and function-native-rel) omits the
 ABI 4 per-instruction bookkeeping: no `instruction_pc`/`instructions` updates,

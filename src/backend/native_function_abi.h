@@ -138,6 +138,9 @@ struct DrNativeCpu {
     u32 continue_pc;
     u32 unretired;
     bool (*fp_unavailable)(DrNativeCpu*, u32 pc);
+    /* Optional live MSR. When set, FP availability is read here instead of
+     * through a DR_NATIVE_MSR_READ system call. */
+    const u32* msr;
 };
 
 static inline void dr_native_publish_frame(DrNativeCpu* cpu) {
