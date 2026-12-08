@@ -12,17 +12,32 @@
 #define DR_NATIVE_GUEST_PC(pc) (pc)
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
+/* Cold paths (FP-unavailable delivery) stay out of the hot code layout. */
+#if defined(__GNUC__) || defined(__clang__)
+#define DR_NATIVE_UNLIKELY(x) __builtin_expect(!!(x),0)
+#else
+#define DR_NATIVE_UNLIKELY(x) (x)
+#endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 5u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 6u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
 typedef struct { f64 lane[2]; } DrNativeFloat;
+/* Call-return continuation points of one function. Each point is the
+ * canonical address after a guest call, where the full architectural state
+ * is published. `run` enters the body at cpu->continue_pc. */
+typedef struct {
+    DrNativeFunction run;
+    size_t count;
+    const u32* points;
+} DrNativeContinuations;
 typedef struct {
     u32 address;
     DrNativeFunction run;
     u32 size;
     u64 digest;
+    const DrNativeContinuations* continuations;
 } DrNativeEntry;
 typedef struct {
     u32 address, size;
@@ -114,11 +129,28 @@ struct DrNativeCpu {
     DrNativeFrame* frame;
     u64 instructions;
     u32 instruction_pc;
+    /* ABI 6. A continuation wrapper sets continue_pc for one body entry.
+     * Bodies generated without per-instruction state publish complete state
+     * before system operations and record the unexecuted cycles of the
+     * current block in `unretired`; the host subtracts them on a miss.
+     * fp_unavailable delivers the guest's FP-unavailable exception natively
+     * and returns true after its handler resumes this instruction. */
+    u32 continue_pc;
+    u32 unretired;
+    bool (*fp_unavailable)(DrNativeCpu*, u32 pc);
+    /* Optional live MSR. When set, FP availability is read here instead of
+     * through a DR_NATIVE_MSR_READ system call. */
+    const u32* msr;
 };
 
 static inline void dr_native_publish_frame(DrNativeCpu* cpu) {
     const DrNativeFrame* f=cpu->frame;
-    if(!f)return;
+    if(!f) {
+        /* Lean bodies already published; only retire the block suffix. */
+        cpu->work-=cpu->unretired;
+        cpu->unretired=0;
+        return;
+    }
     for(unsigned i=0;i<32;++i) {
         if(f->gpr_mask&(1u<<i)) {
             if(i<14)cpu->gpr[i]=f->gpr[i];else cpu->nonvolatile_gpr[i-14]=f->gpr[i];

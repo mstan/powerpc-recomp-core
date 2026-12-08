@@ -17,6 +17,11 @@ void dr_native_C1003000(DrNativeCpu*, u8*);
 void dr_native_80004100(DrNativeCpu*, u8*);
 void dr_native_80004200(DrNativeCpu*, u8*);
 void dr_native_80004300(DrNativeCpu*, u8*);
+void dr_native_80005100(DrNativeCpu*, u8*);
+void dr_native_80005200(DrNativeCpu*, u8*);
+extern const DrNativeContinuations dr_native_continuations_80003100;
+extern const DrNativeContinuations dr_native_continuations_80003200;
+extern const DrNativeContinuations dr_native_continuations_80005100;
 
 static jmp_buf rejected_entry;
 static void reject_entry(DrNativeCpu* cpu,u32 pc) {
@@ -332,7 +337,88 @@ static bool native_published_target(void) {
     return true;
 }
 
+/* A call return is a continuation entry: the loop resumes natively with the
+ * state an interpreter left there, and finishes like an ordinary call. */
+static bool native_continuation(void) {
+    const DrNativeContinuations* loop=&dr_native_continuations_80003100;
+    if(!loop->run || loop->count!=1u || loop->points[0]!=0x8000310Cu ||
+       dr_native_continuations_80003200.count || dr_native_continuations_80003200.run)
+        return false;
+    for(unsigned lean=0;lean<2;++lean) {
+        const DrNativeContinuations* set=lean ? &dr_native_continuations_80005100 : loop;
+        if(!set->run || set->count!=1u || set->points[0]!=(lean ? 0x8000510Cu : 0x8000310Cu))return false;
+        u8 ram[64]={0};
+        DrNativeCpu cpu={.deadline=UINT64_MAX};
+        cpu.gpr[3]=10u;cpu.gpr[4]=2u;
+        cpu.continue_pc=set->points[0];
+        set->run(&cpu,ram);
+        if(cpu.continue_pc || cpu.gpr[3]!=15u || cpu.gpr[4]!=0u || dr_native_read_be(ram+24,4)!=15u ||
+           cpu.frame || cpu.instructions!=(lean ? 2u : 11u))return false;
+    }
+    return true;
+}
+
+static bool native_lean_body(void) {
+    u8 ram[64]={0};
+    DrNativeCpu cpu={.deadline=UINT64_MAX};
+    dr_native_80005100(&cpu,ram);
+    /* The full-state callee still counts its own instructions. */
+    return cpu.gpr[3]==20u && dr_native_read_be(ram+24,4)==20u && !cpu.frame && cpu.instructions==8u;
+}
+
+typedef struct {u32 msr;unsigned deliveries,misses;u32 site;jmp_buf exit;} FpuDelivery;
+static u32 delivery_system(DrNativeCpu* cpu,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
+    FpuDelivery* probe=cpu->host;(void)pc;(void)selector;
+    if(op==DR_NATIVE_MSR_READ)return probe->msr;
+    if(op==DR_NATIVE_MSR_WRITE){probe->msr=value;return 0;}
+    abort();
+}
+static bool deliver_fpu(DrNativeCpu* cpu,u32 pc) {
+    FpuDelivery* probe=cpu->host;
+    const u32 expected=(cpu->gpr[4]==7u) ? 0x80004204u : 0x80004210u;
+    const u32 lean_expected=expected+0x1000u;
+    if((pc!=expected && pc!=lean_expected) || probe->msr&0x2000u || cpu->unretired)abort();
+    if(!probe->deliveries)cpu->fpr[1]=(DrNativeFloat){{9.0,10.0}}; /* the handler's FPU load */
+    ++probe->deliveries;
+    probe->msr|=0x2000u;
+    return true;
+}
+static void delivery_miss(DrNativeCpu* cpu,u32 site,u32 target,DrNativeMiss reason) {
+    FpuDelivery* probe=cpu->host;(void)target;
+    if(reason!=DR_NATIVE_MISS_FP_STATE)abort();
+    probe->site=site;++probe->misses;
+    longjmp(probe->exit,1);
+}
+static bool native_fpu_delivery(void) {
+    static FpuDelivery probe;static DrNativeCpu cpu;
+    for(unsigned lean=0;lean<2;++lean) {
+        memset(&probe,0,sizeof(probe));
+        /* The lean pass reads FP availability from the live MSR, not a call. */
+        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=delivery_system,.fp_unavailable=deliver_fpu,.host=&probe,
+                          .msr=lean ? &probe.msr : NULL};
+        cpu.fpr[1]=(DrNativeFloat){{1.25,-2.5}};
+        if(lean)dr_native_80005200(&cpu,NULL);else dr_native_80004200(&cpu,NULL);
+        if(probe.deliveries!=2u || probe.misses || cpu.gpr[4]!=8u ||
+           cpu.fpr[3].lane[0]!=9.0 || cpu.fpr[3].lane[1]!=10.0 ||
+           cpu.instructions!=(lean ? 0u : 6u) || cpu.frame)return false;
+        /* Without native delivery the lean body publishes its state and misses. */
+        memset(&probe,0,sizeof(probe));
+        cpu=(DrNativeCpu){.deadline=UINT64_MAX,.system=delivery_system,.fallback=delivery_miss,.host=&probe};
+        cpu.nonvolatile_fpr[0]=(DrNativeFloat){{7.0,8.0}};
+        if(setjmp(probe.exit)==0) {
+            if(lean)dr_native_80005200(&cpu,NULL);else dr_native_80004200(&cpu,NULL);
+            return false;
+        }
+        if(probe.misses!=1u || probe.site!=(lean ? 0x80005204u : 0x80004204u) || cpu.gpr[4]!=7u ||
+           cpu.nonvolatile_fpr[0].lane[0]!=7.0 || cpu.instructions!=(lean ? 0u : 1u))return false;
+    }
+    return true;
+}
+
 int main(void) {
+    if(!native_continuation())return 48;
+    if(!native_lean_body())return 47;
+    if(!native_fpu_delivery())return 46;
     if(!native_published_target())return 45;
     if(!native_fpu_state())return 44;
     if(!native_entry_guard())return 43;
