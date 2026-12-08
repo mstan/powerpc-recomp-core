@@ -12,6 +12,12 @@
 #define DR_NATIVE_GUEST_PC(pc) (pc)
 #define DR_NATIVE_CANONICAL_PC(pc) (pc)
 #endif
+/* Cold paths (FP-unavailable delivery) stay out of the hot code layout. */
+#if defined(__GNUC__) || defined(__clang__)
+#define DR_NATIVE_UNLIKELY(x) __builtin_expect(!!(x),0)
+#else
+#define DR_NATIVE_UNLIKELY(x) (x)
+#endif
 
 #define DR_NATIVE_FUNCTION_ABI_VERSION 6u
 

@@ -83,8 +83,11 @@ static void emit_publish(FILE* out, const NativeRegisters* regs) {
         if (regs->dirty & NATIVE_FPSCR) fputs("    cpu->fpscr = fpscr;\n",out);
     }
     /* A later host fallback can republish this frame. Its full work coordinate
-     * is already authoritative; do not subtract the last instruction again. */
-    fputs(regs->lean ? "    cpu->unretired=0u;\n" : "    active.remaining_cycles=0u;\n",out);
+     * is already authoritative; do not subtract the last instruction again.
+     * Lean bodies need no store: every operation that records unretired
+     * cycles clears them again before native code continues. */
+    if (!regs->lean)
+        fputs("    active.remaining_cycles=0u;\n",out);
 }
 
 static void emit_resume_check(FILE* out,const NativeRegisters* regs) {
@@ -134,7 +137,7 @@ static void emit_reload(FILE* out, const NativeRegisters* regs);
  * Otherwise the interpreter takes the trap. Pure function hosts without a
  * system callback model an always-enabled FPU. */
 static void emit_fp_check(FILE* out,const PPCInst* in,const NativeRegisters* regs) {
-    fprintf(out,"    /* native-fpu */ if (!fp_ready) { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; if (!fp_ready) {\n",
+    fprintf(out,"    /* native-fpu */ if (!fp_ready) { cpu->work=work; fp_ready=!cpu->system || (cpu->system(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),DR_NATIVE_MSR_READ,0,0)&0x2000u); work=cpu->work; if (DR_NATIVE_UNLIKELY(!fp_ready)) {\n",
             in->address);
     emit_register_copy(out,regs->gpr,"cpu->gpr","r");
     fputs("    cpu->cr=cr; cpu->lr=lr; cpu->ctr=ctr; cpu->xer=xer;\n",out);
