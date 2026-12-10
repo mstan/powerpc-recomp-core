@@ -19,7 +19,7 @@
 #define DR_NATIVE_UNLIKELY(x) (x)
 #endif
 
-#define DR_NATIVE_FUNCTION_ABI_VERSION 7u
+#define DR_NATIVE_FUNCTION_ABI_VERSION 8u
 
 typedef struct DrNativeCpu DrNativeCpu;
 typedef void (*DrNativeFunction)(DrNativeCpu*, u8* mem);
@@ -68,6 +68,9 @@ typedef enum {
     DR_NATIVE_MISS_TARGET,
     DR_NATIVE_MISS_CODE,
     DR_NATIVE_MISS_FP_STATE,
+    /* A callee restored a different guest return target (for example longjmp).
+     * Its published register bank is authoritative; caller locals are stale. */
+    DR_NATIVE_MISS_RETURN,
 } DrNativeMiss;
 
 /* Host slow paths can publish the active C locals before abandoning a native

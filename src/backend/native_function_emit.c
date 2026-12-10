@@ -673,6 +673,15 @@ static void emit_return(FILE* out,const PPCInst* in,DrNativeRelAction rel_action
     fputs("    return;\n",out);
 }
 
+static void emit_call_return_check(FILE* out,u32 site) {
+    /* Returning from a guest context restore cannot resume this C caller.
+     * Keep the callee's bank; publishing the caller's frame would undo it. */
+    fprintf(out,"    if (DR_NATIVE_UNLIKELY((cpu->lr & ~3u) != DR_NATIVE_GUEST_PC(0x%08Xu))) {\n"
+                "        cpu->frame=NULL; cpu->unretired=0;\n"
+                "        dr_native_miss(cpu,DR_NATIVE_GUEST_PC(0x%08Xu),cpu->lr & ~3u,DR_NATIVE_MISS_RETURN);\n"
+                "    }\n",site+4u,site);
+}
+
 static void emit_transfer(FILE* out, const PPCInst* in, DrNativeTransfer edge,
                           const DrNativeEmission* emission, const NativeRegisters* regs) {
     if(edge.kind==DR_NATIVE_SAVE_RESTORE && fpr_helper(edge.symbol))emit_fp_check(out,in,regs);
@@ -710,6 +719,8 @@ static void emit_transfer(FILE* out, const PPCInst* in, DrNativeTransfer edge,
         if(edge.kind==DR_NATIVE_CALL_FUNCTION || regs->saving_thread ||
            emission->rel_action!=DR_NATIVE_REL_NO_TRANSITION)
             emit_resume_check(out,regs);
+        if(edge.kind==DR_NATIVE_CALL_FUNCTION)
+            emit_call_return_check(out,in->address);
         if (edge.kind == DR_NATIVE_BRANCH_FUNCTION)
             emit_return(out,in,emission->rel_action);
         else
@@ -739,6 +750,8 @@ static void emit_transfer(FILE* out, const PPCInst* in, DrNativeTransfer edge,
         if(edge.kind==DR_NATIVE_CALL_INDIRECT || regs->saving_thread ||
            emission->rel_action!=DR_NATIVE_REL_NO_TRANSITION)
             emit_resume_check(out,regs);
+        if(edge.kind==DR_NATIVE_CALL_INDIRECT)
+            emit_call_return_check(out,in->address);
         if (edge.kind == DR_NATIVE_BRANCH_INDIRECT)
             emit_return(out,in,emission->rel_action);
         else
@@ -779,6 +792,7 @@ static void emit_relocated_branch(FILE* out,const PPCInst* in,const DrNativeRelo
     emit_publish(out,regs);
     fputs("    dr_native_linked(cpu, site, target)(cpu, mem); }\n", out);
     if(in->lk || regs->saving_thread)emit_resume_check(out,regs);
+    if(in->lk)emit_call_return_check(out,in->address);
     if (in->lk)
         emit_reload(out,regs);
     else
