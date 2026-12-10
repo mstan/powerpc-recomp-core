@@ -430,7 +430,11 @@ int dr_native_function_main(int argc, char** argv) {
     if(argc>=6 && !parse_hook(argv[5],&hooks.observed))return 1;
     if(argc>=8 && (!parse_hook(argv[6],&hooks.link) || !parse_hook(argv[7],&hooks.unlink) ||
                    hooks.link==hooks.unlink))return 1;
-    if(argc>=11 && (!parse_hook(argv[8],&hooks.wait) || !parse_digest(argv[9],&hooks.wait_digest) ||
+    /* Thread continuations do not require a title to have this particular
+     * signed timebase-wait loop. An all-zero group explicitly omits it. */
+    const bool omit_wait=argc>=11 && strcmp(argv[8],"0")==0 &&
+        strcmp(argv[9],"0")==0 && strcmp(argv[10],"0")==0;
+    if(argc>=11 && !omit_wait && (!parse_hook(argv[8],&hooks.wait) || !parse_digest(argv[9],&hooks.wait_digest) ||
                     !parse_digest(argv[10],&hooks.clock_digest)))return 1;
     if(argc>=13 && (!parse_hook(argv[11],&hooks.thread_save) ||
                     !parse_hook(argv[12],&hooks.thread_rfi)))return 1;

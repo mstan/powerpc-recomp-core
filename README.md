@@ -1,5 +1,10 @@
 # powerpc-recomp-core
 
+The `function-native` positional `WAIT_ENTRY WAIT_DIGEST CLOCK_DIGEST` group
+accepts `0 0 0` to omit the timebase-wait replacement while still supplying
+thread continuation hooks. Partial zero groups remain invalid. Thread hooks
+are independently checked against the original code.
+
 Function ABI 5 retains the nonvolatile register bank and interpreter
 continuation callback. Native calls and services publish complete architectural
 state, including registers kept in C locals within a function. Missing code
